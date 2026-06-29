@@ -1,0 +1,107 @@
+# =========================
+# Genome annotation pipeline
+# =========================
+
+# Nextflow runtime/cache/work directories
+.nextflow/
+.nextflow.log*
+work/
+nxf_work/
+nxf_tmp/
+runs/
+timeline.html
+trace.txt
+report.html
+dag.html
+*.dot
+
+# Large pipeline outputs
+results/
+out/
+output/
+outputs/
+publish/
+scratch/
+tmp/
+temp/
+
+# Large biological data files
+*.fastq
+*.fq
+*.fastq.gz
+*.fq.gz
+*.bam
+*.sam
+*.cram
+*.bai
+*.crai
+*.fasta
+*.fa
+*.fna
+*.faa
+*.ffn
+*.fastq
+*.gff
+*.gff3
+*.gtf
+*.bed
+*.vcf
+*.vcf.gz
+*.h5
+*.h5ad
+*.rds
+*.RDS
+*.db
+*.dmnd
+*.hmm
+*.hmmpress*
+*.tar
+*.tar.gz
+*.tgz
+*.zip
+*.gz
+
+# Keep small manifests/docs/scripts even if they are TSV/CSV
+!manifests/
+!manifests/*.tsv
+!manifests/*.csv
+!manifests/*.xlsx
+!README.md
+!*.nf
+!*.config
+!*.sh
+!*.py
+!*.R
+!*.Rmd
+!*.md
+!*.txt
+
+# Logs and scheduler outputs
+*.log
+*_out
+*_err
+slurm-*.out
+*.trace
+*.timeline
+*.report
+
+# Local environment/editor files
+.env
+*.env
+__pycache__/
+*.pyc
+.Rhistory
+.RData
+.Rproj.user/
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+
+# Secrets / keys
+*.pem
+*.key
+*.ppk
+*.secret
+credentials*
+token*

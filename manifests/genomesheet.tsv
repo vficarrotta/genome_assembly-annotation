@@ -1,0 +1,5 @@
+genome_id	species	ont_pass_glob	genome_size	sex	ref_fasta	notes
+zc_ont_v1	Zerene_cesonia	/scratch/vzf0010/gen_annot/SouthernDog_ZeCe_246ngInput_WGS_02062026/AUJRC018/20260206_0902_MN39112_FBF75076_2b34587c/fastq_pass/*.fastq.gz	350m	unknown		ONT WGS genome build input from SouthernDog_ZeCe_246ngInput_WGS_02062026
+so_ont_v1	Eurema_nicippe	/scratch/vzf0010/gen_annot/SleepyOrange_EuNi_210ngInput_WGS_121725/no_sample_id/20251217_1204_MN39112_FBE88834_65d3aa0d/fastq_pass/*.fastq.gz	350m	unknown		ONT WGS genome build input from SleepyOrange_EuNi_210ngInput_WGS_121725
+ps_ont_v1	Phoebis_sennae	/scratch/vzf0010/gen_annot/04052026_CloudlessSulp_PhSe_247ngInp_WGS/no_sample_id/20260405_1231_MN39112_FBG04915_4c68feca/fastq_pass/*.fastq.gz	350m	unknown		ONT WGS genome build input from 04052026_CloudlessSulp_PhSe_247ngInp_WGS
+ed_ont_v1	Eurema_daira	/scratch/vzf0010/gen_annot/BarredYellow_EuDa_master/fastq_combined/*.fastq.gz	350m	unknown		Combined ONT WGS input from 03262026_BarredYellow_EuDa_277ng_WGS and 04092026_BarredPart2_EuDa_277ngInp_WGS

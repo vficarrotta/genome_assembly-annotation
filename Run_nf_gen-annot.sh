@@ -1,0 +1,497 @@
+#!/bin/bash
+#SBATCH --time=5-00:00:00
+#SBATCH --job-name=nf-gen-annot
+#SBATCH --error=%j_nf-gen-annot_err
+#SBATCH --output=%j_nf-gen-annot_out
+#SBATCH --partition=general
+#SBATCH -n1
+#SBATCH -N1
+#SBATCH --mail-type=ALL
+#SBATCH --mem=32G
+
+
+set -euo pipefail
+
+source ~/.bash_profile >/dev/null 2>&1 || true
+
+export NXF_ANSI_LOG=false
+export NXF_FILE_CREATION_MODE=0755
+# export NXF_DEBUG=2
+
+# Optional high-level overrides only.
+# Leave unset to use nextflow.config defaults.
+MODE="${MODE:-full}"
+RESUME="${RESUME:-false}"
+
+PROJECT_DIR="${PROJECT_DIR:-/scratch/vzf0010/gen_annot}"
+PROJECT_DIR="$(readlink -f "$PROJECT_DIR")"
+cd "$PROJECT_DIR"
+
+export NXF_HOME="${NXF_HOME:-/scratch/vzf0010/.nextflow}"
+NXF_HOME="$(readlink -m "$NXF_HOME")"
+export NXF_HOME
+
+# Fresh runs get a new RUN_TAG by default.
+# Resume runs must explicitly reuse the original RUN_TAG.
+if [[ "${RESUME}" == "true" ]]; then
+  : "${RUN_TAG:?RESUME=true requires RUN_TAG to be set to the original run tag}"
+else
+  RUN_TAG="${RUN_TAG:-$(date +%Y%m%d_%H%M%S)}"
+fi
+
+export NXF_WORK="${NXF_WORK:-${PROJECT_DIR}/runs/${RUN_TAG}/nxf_work}"
+export NXF_TEMP="${NXF_TEMP:-${PROJECT_DIR}/runs/${RUN_TAG}/nxf_tmp}"
+
+NXF_WORK="$(readlink -m "$NXF_WORK")"
+NXF_TEMP="$(readlink -m "$NXF_TEMP")"
+
+export NXF_WORK
+export NXF_TEMP
+mkdir -p "$NXF_HOME" "$NXF_WORK" "$NXF_TEMP"
+
+# General temp vars for tools that do not honor NXF_TEMP directly.
+export TMPDIR="$NXF_TEMP"
+export TEMP="$NXF_TEMP"
+export TMP="$NXF_TEMP"
+
+NF_BIN="${NF_BIN:-/home/vzf0010/apps/nextflow/nextflow}"
+MAIN_NF="${MAIN_NF:-main.nf}"
+CONFIG="${CONFIG:-nextflow.config}"
+PROFILE="${PROFILE:-slurm}"
+
+RUN_READ_QC="${RUN_READ_QC:-}"
+RUN_ASSEMBLY="${RUN_ASSEMBLY:-}"
+RUN_PURGE_DUPS="${RUN_PURGE_DUPS:-}"
+RUN_POLISH="${RUN_POLISH:-}"
+RUN_QC="${RUN_QC:-}"
+RUN_REPEAT="${RUN_REPEAT:-}"
+RUN_ANNOTATION="${RUN_ANNOTATION:-}"
+RUN_MULTIQC="${RUN_MULTIQC:-}"
+
+# Functional annotation toggles introduced in functional Phase 1 main.nf/config.
+RUN_FUNCTIONAL_ANNOTATION="${RUN_FUNCTIONAL_ANNOTATION:-}"
+RUN_FUNCTIONAL_PHASE1="${RUN_FUNCTIONAL_PHASE1:-}"
+RUN_FUNCTIONAL_EGGNOG="${RUN_FUNCTIONAL_EGGNOG:-}"
+RUN_FUNCTIONAL_PHASE2_SUMMARY="${RUN_FUNCTIONAL_PHASE2_SUMMARY:-}"
+RUN_FUNCTIONAL_PHASE3_SUMMARY="${RUN_FUNCTIONAL_PHASE3_SUMMARY:-}"
+
+# Annotation sub-branch toggles introduced in annotation_pass2 main.nf/config.
+RUN_ISOSEQ_EVIDENCE="${RUN_ISOSEQ_EVIDENCE:-}"
+RUN_RNASEQ_EVIDENCE="${RUN_RNASEQ_EVIDENCE:-}"
+RUN_PROTEIN_EVIDENCE="${RUN_PROTEIN_EVIDENCE:-}"
+RUN_BRAKER3="${RUN_BRAKER3:-}"
+RUN_PASA="${RUN_PASA:-}"
+RUN_HIFIASM_ONT="${RUN_HIFIASM_ONT:-}"
+HIFIASM_BIN="${HIFIASM_BIN:-}"
+HIFIASM_EXTRA_ARGS="${HIFIASM_EXTRA_ARGS:-}"
+
+# Optional manifest/path overrides. Leave empty to use nextflow.config defaults.
+GENOMESHEET="${GENOMESHEET:-}"
+ANNOTATIONSHEET="${ANNOTATIONSHEET:-}"
+FUNCTIONAL_ANNOTATIONSHEET="${FUNCTIONAL_ANNOTATIONSHEET:-}"
+OUTDIR="${OUTDIR:-}"
+
+BUSCO_LINEAGE="${BUSCO_LINEAGE:-}"
+MEDAKA_MODEL="${MEDAKA_MODEL:-}"
+ANNOTATION_MODE="${ANNOTATION_MODE:-}"
+PROTEIN_DB_FAA="${PROTEIN_DB_FAA:-}"
+MINIPROT_BIN="${MINIPROT_BIN:-}"
+BRAKER_USE_CONTAINER="${BRAKER_USE_CONTAINER:-}"
+BRAKER_IMG="${BRAKER_IMG:-}"
+AUGUSTUS_CONFIG_SRC="${AUGUSTUS_CONFIG_SRC:-}"
+
+# Optional functional Phase 1 tool/config overrides.
+FUNCTIONAL_PYTHON="${FUNCTIONAL_PYTHON:-}"
+FUNCTIONAL_SEQKIT_BIN="${FUNCTIONAL_SEQKIT_BIN:-}"
+FUNCTIONAL_FAIL_ON_MISSING="${FUNCTIONAL_FAIL_ON_MISSING:-}"
+FUNCTIONAL_SPECIES_INCLUDE="${FUNCTIONAL_SPECIES_INCLUDE:-}"
+FUNCTIONAL_EGGNOG_ENV="${FUNCTIONAL_EGGNOG_ENV:-}"
+FUNCTIONAL_EGGNOG_BIN="${FUNCTIONAL_EGGNOG_BIN:-}"
+FUNCTIONAL_EGGNOG_DATA_DIR="${FUNCTIONAL_EGGNOG_DATA_DIR:-}"
+FUNCTIONAL_EGGNOG_DMND_DB="${FUNCTIONAL_EGGNOG_DMND_DB:-}"
+FUNCTIONAL_EGGNOG_EXTRA_ARGS="${FUNCTIONAL_EGGNOG_EXTRA_ARGS:-}"
+FUNCTIONAL_EGGNOG_SUBSET_IDS="${FUNCTIONAL_EGGNOG_SUBSET_IDS:-}"
+FUNCTIONAL_DSX_IDS="${FUNCTIONAL_DSX_IDS:-}"
+FUNCTIONAL_REQUIRE_DSX_PROPAGATION="${FUNCTIONAL_REQUIRE_DSX_PROPAGATION:-}"
+FUNCTIONAL_PHASE3_SPECIES="${FUNCTIONAL_PHASE3_SPECIES:-}"
+FUNCTIONAL_PHASE3_EGGNOG_SUMMARY="${FUNCTIONAL_PHASE3_EGGNOG_SUMMARY:-}"
+FUNCTIONAL_PHASE3_EGGNOG_COMBINED_ANNOTATIONS="${FUNCTIONAL_PHASE3_EGGNOG_COMBINED_ANNOTATIONS:-}"
+FUNCTIONAL_PHASE3_DSX_AUDIT="${FUNCTIONAL_PHASE3_DSX_AUDIT:-}"
+FUNCTIONAL_PHASE3_PHASE2_SUMMARY="${FUNCTIONAL_PHASE3_PHASE2_SUMMARY:-}"
+FUNCTIONAL_PHASE3_PHASE1_SUMMARY="${FUNCTIONAL_PHASE3_PHASE1_SUMMARY:-}"
+FUNCTIONAL_PHASE3_REQUIRE_EXISTING="${FUNCTIONAL_PHASE3_REQUIRE_EXISTING:-}"
+
+WITH_DAG="${WITH_DAG:-}"
+
+case "$MODE" in
+  full)
+    ;;
+  assembly_only)
+    RUN_ANNOTATION="${RUN_ANNOTATION:-false}"
+    ;;
+  build_no_repeat)
+    RUN_REPEAT="${RUN_REPEAT:-false}"
+    RUN_ANNOTATION="${RUN_ANNOTATION:-false}"
+    ;;
+  zerene_build_only)
+    RUN_ANNOTATION="${RUN_ANNOTATION:-false}"
+    ;;
+  annotation_prep)
+    # Evidence-prep pass for the new annotation leg.
+    # IMPORTANT: current main.nf still requires run_assembly=true, so use this with
+    # RESUME=true,RUN_TAG=<completed build run tag> to reuse completed assembly/repeat outputs.
+    RUN_ANNOTATION="${RUN_ANNOTATION:-true}"
+    RUN_ISOSEQ_EVIDENCE="${RUN_ISOSEQ_EVIDENCE:-true}"
+    RUN_RNASEQ_EVIDENCE="${RUN_RNASEQ_EVIDENCE:-true}"
+    RUN_PROTEIN_EVIDENCE="${RUN_PROTEIN_EVIDENCE:-true}"
+    RUN_BRAKER3="${RUN_BRAKER3:-false}"
+    RUN_PASA="${RUN_PASA:-false}"
+    ;;
+  annotation_braker)
+    # Same as annotation_prep, but opts into BRAKER. Use only after braker.pl smoke test.
+    RUN_ANNOTATION="${RUN_ANNOTATION:-true}"
+    RUN_ISOSEQ_EVIDENCE="${RUN_ISOSEQ_EVIDENCE:-true}"
+    RUN_RNASEQ_EVIDENCE="${RUN_RNASEQ_EVIDENCE:-true}"
+    RUN_PROTEIN_EVIDENCE="${RUN_PROTEIN_EVIDENCE:-true}"
+    RUN_BRAKER3="${RUN_BRAKER3:-true}"
+    RUN_PASA="${RUN_PASA:-false}"
+    ;;
+  functional_phase1)
+    # Functional annotation Phase 1 smoke test.
+    # This mode intentionally disables genome-build branches and runs only:
+    #   FUNCTIONAL_MANIFEST_AUDIT
+    #   FUNCTIONAL_FASTA_STATS
+    #   FUNCTIONAL_PHASE1_SUMMARY
+    RUN_READ_QC="${RUN_READ_QC:-false}"
+    RUN_ASSEMBLY="${RUN_ASSEMBLY:-false}"
+    RUN_PURGE_DUPS="${RUN_PURGE_DUPS:-false}"
+    RUN_POLISH="${RUN_POLISH:-false}"
+    RUN_QC="${RUN_QC:-false}"
+    RUN_REPEAT="${RUN_REPEAT:-false}"
+    RUN_ANNOTATION="${RUN_ANNOTATION:-false}"
+    RUN_MULTIQC="${RUN_MULTIQC:-false}"
+
+    RUN_ISOSEQ_EVIDENCE="${RUN_ISOSEQ_EVIDENCE:-false}"
+    RUN_RNASEQ_EVIDENCE="${RUN_RNASEQ_EVIDENCE:-false}"
+    RUN_PROTEIN_EVIDENCE="${RUN_PROTEIN_EVIDENCE:-false}"
+    RUN_BRAKER3="${RUN_BRAKER3:-false}"
+    RUN_PASA="${RUN_PASA:-false}"
+    RUN_HIFIASM_ONT="${RUN_HIFIASM_ONT:-false}"
+
+    RUN_FUNCTIONAL_ANNOTATION="${RUN_FUNCTIONAL_ANNOTATION:-true}"
+    RUN_FUNCTIONAL_PHASE1="${RUN_FUNCTIONAL_PHASE1:-true}"
+    ;;
+  functional_phase2_eggnog)
+    # Functional annotation Phase 2 EggNOG test.
+    # This mode intentionally disables genome-build branches and runs only the
+    # functional manifest/FASTA smoke test plus EggNOG on selected manifest species.
+    # Default scope is Zerene-only through functional_species_include.
+    RUN_READ_QC="${RUN_READ_QC:-false}"
+    RUN_ASSEMBLY="${RUN_ASSEMBLY:-false}"
+    RUN_PURGE_DUPS="${RUN_PURGE_DUPS:-false}"
+    RUN_POLISH="${RUN_POLISH:-false}"
+    RUN_QC="${RUN_QC:-false}"
+    RUN_REPEAT="${RUN_REPEAT:-false}"
+    RUN_ANNOTATION="${RUN_ANNOTATION:-false}"
+    RUN_MULTIQC="${RUN_MULTIQC:-false}"
+
+    RUN_ISOSEQ_EVIDENCE="${RUN_ISOSEQ_EVIDENCE:-false}"
+    RUN_RNASEQ_EVIDENCE="${RUN_RNASEQ_EVIDENCE:-false}"
+    RUN_PROTEIN_EVIDENCE="${RUN_PROTEIN_EVIDENCE:-false}"
+    RUN_BRAKER3="${RUN_BRAKER3:-false}"
+    RUN_PASA="${RUN_PASA:-false}"
+    RUN_HIFIASM_ONT="${RUN_HIFIASM_ONT:-false}"
+
+    RUN_FUNCTIONAL_ANNOTATION="${RUN_FUNCTIONAL_ANNOTATION:-true}"
+    RUN_FUNCTIONAL_PHASE1="${RUN_FUNCTIONAL_PHASE1:-true}"
+    RUN_FUNCTIONAL_EGGNOG="${RUN_FUNCTIONAL_EGGNOG:-true}"
+    RUN_FUNCTIONAL_PHASE2_SUMMARY="${RUN_FUNCTIONAL_PHASE2_SUMMARY:-true}"
+    FUNCTIONAL_SPECIES_INCLUDE="${FUNCTIONAL_SPECIES_INCLUDE:-zerene_cesonia}"
+    ;;
+  functional_phase3_summary)
+    # Functional annotation Phase 3 final reporting layer.
+    # This mode intentionally disables genome-build and EggNOG execution branches.
+    # It consumes existing Phase 1/2 outputs and writes cleaned/report-ready tables.
+    RUN_READ_QC="${RUN_READ_QC:-false}"
+    RUN_ASSEMBLY="${RUN_ASSEMBLY:-false}"
+    RUN_PURGE_DUPS="${RUN_PURGE_DUPS:-false}"
+    RUN_POLISH="${RUN_POLISH:-false}"
+    RUN_QC="${RUN_QC:-false}"
+    RUN_REPEAT="${RUN_REPEAT:-false}"
+    RUN_ANNOTATION="${RUN_ANNOTATION:-false}"
+    RUN_MULTIQC="${RUN_MULTIQC:-false}"
+
+    RUN_ISOSEQ_EVIDENCE="${RUN_ISOSEQ_EVIDENCE:-false}"
+    RUN_RNASEQ_EVIDENCE="${RUN_RNASEQ_EVIDENCE:-false}"
+    RUN_PROTEIN_EVIDENCE="${RUN_PROTEIN_EVIDENCE:-false}"
+    RUN_BRAKER3="${RUN_BRAKER3:-false}"
+    RUN_PASA="${RUN_PASA:-false}"
+    RUN_HIFIASM_ONT="${RUN_HIFIASM_ONT:-false}"
+
+    RUN_FUNCTIONAL_ANNOTATION="${RUN_FUNCTIONAL_ANNOTATION:-true}"
+    RUN_FUNCTIONAL_PHASE1="${RUN_FUNCTIONAL_PHASE1:-false}"
+    RUN_FUNCTIONAL_EGGNOG="${RUN_FUNCTIONAL_EGGNOG:-false}"
+    RUN_FUNCTIONAL_PHASE2_SUMMARY="${RUN_FUNCTIONAL_PHASE2_SUMMARY:-false}"
+    RUN_FUNCTIONAL_PHASE3_SUMMARY="${RUN_FUNCTIONAL_PHASE3_SUMMARY:-true}"
+    FUNCTIONAL_SPECIES_INCLUDE="${FUNCTIONAL_SPECIES_INCLUDE:-zerene_cesonia}"
+    FUNCTIONAL_PHASE3_SPECIES="${FUNCTIONAL_PHASE3_SPECIES:-zerene_cesonia}"
+    ;;
+  *)
+    echo "ERROR: MODE must be one of: full | assembly_only | build_no_repeat | zerene_build_only | annotation_prep | annotation_braker | functional_phase1 | functional_phase2_eggnog | functional_phase3_summary" >&2
+    exit 2
+    ;;
+esac
+
+if [[ ! -x "$NF_BIN" ]]; then
+  echo "ERROR: NF_BIN not found or not executable: $NF_BIN" >&2
+  exit 2
+fi
+if [[ ! -s "$MAIN_NF" ]]; then
+  echo "ERROR: MAIN_NF not found or empty: $MAIN_NF" >&2
+  exit 2
+fi
+if [[ -n "$CONFIG" && ! -s "$CONFIG" ]]; then
+  echo "ERROR: CONFIG not found or empty: $CONFIG" >&2
+  exit 2
+fi
+if [[ -n "$GENOMESHEET" && ! -s "$GENOMESHEET" ]]; then
+  echo "ERROR: GENOMESHEET not found or empty: $GENOMESHEET" >&2
+  exit 2
+fi
+if [[ -n "$ANNOTATIONSHEET" && ! -s "$ANNOTATIONSHEET" ]]; then
+  echo "ERROR: ANNOTATIONSHEET not found or empty: $ANNOTATIONSHEET" >&2
+  exit 2
+fi
+if [[ -n "$FUNCTIONAL_ANNOTATIONSHEET" && ! -s "$FUNCTIONAL_ANNOTATIONSHEET" ]]; then
+  echo "ERROR: FUNCTIONAL_ANNOTATIONSHEET not found or empty: $FUNCTIONAL_ANNOTATIONSHEET" >&2
+  exit 2
+fi
+if [[ -n "$FUNCTIONAL_PYTHON" && ! -x "$FUNCTIONAL_PYTHON" ]]; then
+  echo "ERROR: FUNCTIONAL_PYTHON not found or not executable: $FUNCTIONAL_PYTHON" >&2
+  exit 2
+fi
+if [[ -n "$FUNCTIONAL_SEQKIT_BIN" && ! -x "$FUNCTIONAL_SEQKIT_BIN" ]]; then
+  echo "ERROR: FUNCTIONAL_SEQKIT_BIN not found or not executable: $FUNCTIONAL_SEQKIT_BIN" >&2
+  exit 2
+fi
+if [[ -n "$FUNCTIONAL_EGGNOG_ENV" && ! -d "$FUNCTIONAL_EGGNOG_ENV" ]]; then
+  echo "ERROR: FUNCTIONAL_EGGNOG_ENV not found or not a directory: $FUNCTIONAL_EGGNOG_ENV" >&2
+  exit 2
+fi
+if [[ -n "$FUNCTIONAL_EGGNOG_BIN" && ! -x "$FUNCTIONAL_EGGNOG_BIN" ]]; then
+  echo "ERROR: FUNCTIONAL_EGGNOG_BIN not found or not executable: $FUNCTIONAL_EGGNOG_BIN" >&2
+  exit 2
+fi
+if [[ -n "$FUNCTIONAL_EGGNOG_DATA_DIR" && ! -s "$FUNCTIONAL_EGGNOG_DATA_DIR/eggnog.db" ]]; then
+  echo "ERROR: FUNCTIONAL_EGGNOG_DATA_DIR does not contain eggnog.db: $FUNCTIONAL_EGGNOG_DATA_DIR" >&2
+  exit 2
+fi
+if [[ -n "$FUNCTIONAL_EGGNOG_DMND_DB" && ! -s "$FUNCTIONAL_EGGNOG_DMND_DB" ]]; then
+  echo "ERROR: FUNCTIONAL_EGGNOG_DMND_DB not found or empty: $FUNCTIONAL_EGGNOG_DMND_DB" >&2
+  exit 2
+fi
+if [[ -n "$FUNCTIONAL_PHASE3_EGGNOG_SUMMARY" && ! -s "$FUNCTIONAL_PHASE3_EGGNOG_SUMMARY" ]]; then
+  echo "ERROR: FUNCTIONAL_PHASE3_EGGNOG_SUMMARY not found or empty: $FUNCTIONAL_PHASE3_EGGNOG_SUMMARY" >&2
+  exit 2
+fi
+if [[ -n "$FUNCTIONAL_PHASE3_EGGNOG_COMBINED_ANNOTATIONS" && ! -s "$FUNCTIONAL_PHASE3_EGGNOG_COMBINED_ANNOTATIONS" ]]; then
+  echo "ERROR: FUNCTIONAL_PHASE3_EGGNOG_COMBINED_ANNOTATIONS not found or empty: $FUNCTIONAL_PHASE3_EGGNOG_COMBINED_ANNOTATIONS" >&2
+  exit 2
+fi
+if [[ -n "$FUNCTIONAL_PHASE3_DSX_AUDIT" && ! -s "$FUNCTIONAL_PHASE3_DSX_AUDIT" ]]; then
+  echo "ERROR: FUNCTIONAL_PHASE3_DSX_AUDIT not found or empty: $FUNCTIONAL_PHASE3_DSX_AUDIT" >&2
+  exit 2
+fi
+if [[ -n "$FUNCTIONAL_PHASE3_PHASE2_SUMMARY" && ! -s "$FUNCTIONAL_PHASE3_PHASE2_SUMMARY" ]]; then
+  echo "ERROR: FUNCTIONAL_PHASE3_PHASE2_SUMMARY not found or empty: $FUNCTIONAL_PHASE3_PHASE2_SUMMARY" >&2
+  exit 2
+fi
+if [[ -n "$FUNCTIONAL_PHASE3_PHASE1_SUMMARY" && ! -s "$FUNCTIONAL_PHASE3_PHASE1_SUMMARY" ]]; then
+  echo "ERROR: FUNCTIONAL_PHASE3_PHASE1_SUMMARY not found or empty: $FUNCTIONAL_PHASE3_PHASE1_SUMMARY" >&2
+  exit 2
+fi
+if [[ -n "$PROTEIN_DB_FAA" && ! -s "$PROTEIN_DB_FAA" ]]; then
+  echo "ERROR: PROTEIN_DB_FAA not found or empty: $PROTEIN_DB_FAA" >&2
+  exit 2
+fi
+
+NF_CMD=(
+  "$NF_BIN" run "$MAIN_NF"
+  -profile "$PROFILE"
+)
+
+if [[ -n "$CONFIG" ]]; then
+  NF_CMD+=( -c "$CONFIG" )
+fi
+
+# Optional param overrides; omit to let nextflow.config drive defaults.
+[[ -n "$RUN_READ_QC"    ]] && NF_CMD+=( --run_read_qc "$RUN_READ_QC" )
+[[ -n "$RUN_ASSEMBLY"   ]] && NF_CMD+=( --run_assembly "$RUN_ASSEMBLY" )
+[[ -n "$RUN_PURGE_DUPS" ]] && NF_CMD+=( --run_purge_dups "$RUN_PURGE_DUPS" )
+[[ -n "$RUN_POLISH"     ]] && NF_CMD+=( --run_polish "$RUN_POLISH" )
+[[ -n "$RUN_QC"         ]] && NF_CMD+=( --run_qc "$RUN_QC" )
+[[ -n "$RUN_REPEAT"     ]] && NF_CMD+=( --run_repeat "$RUN_REPEAT" )
+[[ -n "$RUN_ANNOTATION" ]] && NF_CMD+=( --run_annotation "$RUN_ANNOTATION" )
+[[ -n "$RUN_MULTIQC"    ]] && NF_CMD+=( --run_multiqc "$RUN_MULTIQC" )
+
+[[ -n "$RUN_FUNCTIONAL_ANNOTATION" ]] && NF_CMD+=( --run_functional_annotation "$RUN_FUNCTIONAL_ANNOTATION" )
+[[ -n "$RUN_FUNCTIONAL_PHASE1"      ]] && NF_CMD+=( --run_functional_phase1 "$RUN_FUNCTIONAL_PHASE1" )
+[[ -n "$RUN_FUNCTIONAL_EGGNOG"      ]] && NF_CMD+=( --run_functional_eggnog "$RUN_FUNCTIONAL_EGGNOG" )
+[[ -n "$RUN_FUNCTIONAL_PHASE2_SUMMARY" ]] && NF_CMD+=( --run_functional_phase2_summary "$RUN_FUNCTIONAL_PHASE2_SUMMARY" )
+[[ -n "$RUN_FUNCTIONAL_PHASE3_SUMMARY" ]] && NF_CMD+=( --run_functional_phase3_summary "$RUN_FUNCTIONAL_PHASE3_SUMMARY" )
+
+[[ -n "$RUN_ISOSEQ_EVIDENCE"  ]] && NF_CMD+=( --run_isoseq_evidence "$RUN_ISOSEQ_EVIDENCE" )
+[[ -n "$RUN_RNASEQ_EVIDENCE"  ]] && NF_CMD+=( --run_rnaseq_evidence "$RUN_RNASEQ_EVIDENCE" )
+[[ -n "$RUN_PROTEIN_EVIDENCE" ]] && NF_CMD+=( --run_protein_evidence "$RUN_PROTEIN_EVIDENCE" )
+[[ -n "$RUN_BRAKER3"          ]] && NF_CMD+=( --run_braker3 "$RUN_BRAKER3" )
+[[ -n "$RUN_PASA"             ]] && NF_CMD+=( --run_pasa "$RUN_PASA" )
+
+[[ -n "$GENOMESHEET"     ]] && NF_CMD+=( --genomesheet "$GENOMESHEET" )
+[[ -n "$ANNOTATIONSHEET" ]] && NF_CMD+=( --annotationsheet "$ANNOTATIONSHEET" )
+[[ -n "$FUNCTIONAL_ANNOTATIONSHEET" ]] && NF_CMD+=( --functional_annotationsheet "$FUNCTIONAL_ANNOTATIONSHEET" )
+[[ -n "$OUTDIR"          ]] && NF_CMD+=( --outdir "$OUTDIR" )
+
+[[ -n "$BUSCO_LINEAGE"        ]] && NF_CMD+=( --busco_lineage "$BUSCO_LINEAGE" )
+[[ -n "$MEDAKA_MODEL"         ]] && NF_CMD+=( --medaka_model "$MEDAKA_MODEL" )
+[[ -n "$ANNOTATION_MODE"      ]] && NF_CMD+=( --annotation_mode "$ANNOTATION_MODE" )
+[[ -n "$PROTEIN_DB_FAA"       ]] && NF_CMD+=( --protein_db_faa "$PROTEIN_DB_FAA" )
+[[ -n "$MINIPROT_BIN"         ]] && NF_CMD+=( --miniprot_bin "$MINIPROT_BIN" )
+[[ -n "$BRAKER_USE_CONTAINER" ]] && NF_CMD+=( --braker_use_container "$BRAKER_USE_CONTAINER" )
+[[ -n "$BRAKER_IMG"           ]] && NF_CMD+=( --braker_img "$BRAKER_IMG" )
+[[ -n "$AUGUSTUS_CONFIG_SRC"  ]] && NF_CMD+=( --augustus_config_src "$AUGUSTUS_CONFIG_SRC" )
+
+[[ -n "$FUNCTIONAL_PYTHON"          ]] && NF_CMD+=( --functional_python "$FUNCTIONAL_PYTHON" )
+[[ -n "$FUNCTIONAL_SEQKIT_BIN"      ]] && NF_CMD+=( --functional_seqkit_bin "$FUNCTIONAL_SEQKIT_BIN" )
+[[ -n "$FUNCTIONAL_FAIL_ON_MISSING" ]] && NF_CMD+=( --functional_fail_on_missing "$FUNCTIONAL_FAIL_ON_MISSING" )
+[[ -n "$FUNCTIONAL_SPECIES_INCLUDE" ]] && NF_CMD+=( --functional_species_include "$FUNCTIONAL_SPECIES_INCLUDE" )
+[[ -n "$FUNCTIONAL_EGGNOG_ENV" ]] && NF_CMD+=( --functional_eggnog_env "$FUNCTIONAL_EGGNOG_ENV" )
+[[ -n "$FUNCTIONAL_EGGNOG_BIN" ]] && NF_CMD+=( --functional_eggnog_bin "$FUNCTIONAL_EGGNOG_BIN" )
+[[ -n "$FUNCTIONAL_EGGNOG_DATA_DIR" ]] && NF_CMD+=( --functional_eggnog_data_dir "$FUNCTIONAL_EGGNOG_DATA_DIR" )
+[[ -n "$FUNCTIONAL_EGGNOG_DMND_DB" ]] && NF_CMD+=( --functional_eggnog_dmnd_db "$FUNCTIONAL_EGGNOG_DMND_DB" )
+[[ -n "$FUNCTIONAL_EGGNOG_EXTRA_ARGS" ]] && NF_CMD+=( --functional_eggnog_extra_args "$FUNCTIONAL_EGGNOG_EXTRA_ARGS" )
+[[ -n "$FUNCTIONAL_EGGNOG_SUBSET_IDS" ]] && NF_CMD+=( --functional_eggnog_subset_ids "$FUNCTIONAL_EGGNOG_SUBSET_IDS" )
+[[ -n "$FUNCTIONAL_DSX_IDS" ]] && NF_CMD+=( --functional_dsx_ids "$FUNCTIONAL_DSX_IDS" )
+[[ -n "$FUNCTIONAL_REQUIRE_DSX_PROPAGATION" ]] && NF_CMD+=( --functional_require_dsx_propagation "$FUNCTIONAL_REQUIRE_DSX_PROPAGATION" )
+[[ -n "$FUNCTIONAL_PHASE3_SPECIES" ]] && NF_CMD+=( --functional_phase3_species "$FUNCTIONAL_PHASE3_SPECIES" )
+[[ -n "$FUNCTIONAL_PHASE3_EGGNOG_SUMMARY" ]] && NF_CMD+=( --functional_phase3_eggnog_summary "$FUNCTIONAL_PHASE3_EGGNOG_SUMMARY" )
+[[ -n "$FUNCTIONAL_PHASE3_EGGNOG_COMBINED_ANNOTATIONS" ]] && NF_CMD+=( --functional_phase3_eggnog_combined_annotations "$FUNCTIONAL_PHASE3_EGGNOG_COMBINED_ANNOTATIONS" )
+[[ -n "$FUNCTIONAL_PHASE3_DSX_AUDIT" ]] && NF_CMD+=( --functional_phase3_dsx_audit "$FUNCTIONAL_PHASE3_DSX_AUDIT" )
+[[ -n "$FUNCTIONAL_PHASE3_PHASE2_SUMMARY" ]] && NF_CMD+=( --functional_phase3_phase2_summary "$FUNCTIONAL_PHASE3_PHASE2_SUMMARY" )
+[[ -n "$FUNCTIONAL_PHASE3_PHASE1_SUMMARY" ]] && NF_CMD+=( --functional_phase3_phase1_summary "$FUNCTIONAL_PHASE3_PHASE1_SUMMARY" )
+[[ -n "$FUNCTIONAL_PHASE3_REQUIRE_EXISTING" ]] && NF_CMD+=( --functional_phase3_require_existing "$FUNCTIONAL_PHASE3_REQUIRE_EXISTING" )
+
+[[ -n "$RUN_HIFIASM_ONT"  ]] && NF_CMD+=( --run_hifiasm_ont "$RUN_HIFIASM_ONT" )
+[[ -n "$HIFIASM_BIN"      ]] && NF_CMD+=( --hifiasm_bin "$HIFIASM_BIN" )
+[[ -n "$HIFIASM_EXTRA_ARGS" ]] && NF_CMD+=( --hifiasm_extra_args "$HIFIASM_EXTRA_ARGS" )
+[[ -n "$WITH_DAG"             ]] && NF_CMD+=( $WITH_DAG )
+
+if [[ "$RESUME" == "true" ]]; then
+  NF_CMD+=( -resume )
+fi
+
+echo "============================================================"
+echo "PROJECT_DIR=$PROJECT_DIR"
+echo "RUN_TAG=$RUN_TAG"
+echo "RESUME=$RESUME"
+echo "MODE=$MODE PROFILE=$PROFILE"
+echo "MAIN_NF=$MAIN_NF"
+echo "CONFIG=$CONFIG"
+echo "GENOMESHEET=${GENOMESHEET:-<config default>}"
+echo "ANNOTATIONSHEET=${ANNOTATIONSHEET:-<config default>}"
+echo "FUNCTIONAL_ANNOTATIONSHEET=${FUNCTIONAL_ANNOTATIONSHEET:-<config default>}"
+echo "OUTDIR=${OUTDIR:-<config default>}"
+echo "NXF_HOME=$NXF_HOME"
+echo "NXF_WORK=$NXF_WORK"
+echo "NXF_TEMP=$NXF_TEMP"
+echo "TMPDIR=$TMPDIR"
+echo "PWD=$(pwd)"
+echo "NF_BIN=$NF_BIN"
+echo "RUN_ANNOTATION=${RUN_ANNOTATION:-<config default>}"
+echo "RUN_FUNCTIONAL_ANNOTATION=${RUN_FUNCTIONAL_ANNOTATION:-<config default>}"
+echo "RUN_FUNCTIONAL_PHASE1=${RUN_FUNCTIONAL_PHASE1:-<config default>}"
+echo "RUN_FUNCTIONAL_EGGNOG=${RUN_FUNCTIONAL_EGGNOG:-<config default>}"
+echo "RUN_FUNCTIONAL_PHASE2_SUMMARY=${RUN_FUNCTIONAL_PHASE2_SUMMARY:-<config default>}"
+echo "RUN_FUNCTIONAL_PHASE3_SUMMARY=${RUN_FUNCTIONAL_PHASE3_SUMMARY:-<config default>}"
+echo "FUNCTIONAL_PYTHON=${FUNCTIONAL_PYTHON:-<config default>}"
+echo "FUNCTIONAL_SEQKIT_BIN=${FUNCTIONAL_SEQKIT_BIN:-<config default>}"
+echo "FUNCTIONAL_FAIL_ON_MISSING=${FUNCTIONAL_FAIL_ON_MISSING:-<config default>}"
+echo "FUNCTIONAL_SPECIES_INCLUDE=${FUNCTIONAL_SPECIES_INCLUDE:-<config default>}"
+echo "FUNCTIONAL_EGGNOG_ENV=${FUNCTIONAL_EGGNOG_ENV:-<config default>}"
+echo "FUNCTIONAL_EGGNOG_BIN=${FUNCTIONAL_EGGNOG_BIN:-<config default>}"
+echo "FUNCTIONAL_EGGNOG_DATA_DIR=${FUNCTIONAL_EGGNOG_DATA_DIR:-<config default>}"
+echo "FUNCTIONAL_EGGNOG_DMND_DB=${FUNCTIONAL_EGGNOG_DMND_DB:-<config default>}"
+echo "FUNCTIONAL_EGGNOG_EXTRA_ARGS=${FUNCTIONAL_EGGNOG_EXTRA_ARGS:-<config default>}"
+echo "FUNCTIONAL_EGGNOG_SUBSET_IDS=${FUNCTIONAL_EGGNOG_SUBSET_IDS:-<config default>}"
+echo "FUNCTIONAL_DSX_IDS=${FUNCTIONAL_DSX_IDS:-<config default>}"
+echo "FUNCTIONAL_REQUIRE_DSX_PROPAGATION=${FUNCTIONAL_REQUIRE_DSX_PROPAGATION:-<config default>}"
+echo "FUNCTIONAL_PHASE3_SPECIES=${FUNCTIONAL_PHASE3_SPECIES:-<config default>}"
+echo "FUNCTIONAL_PHASE3_EGGNOG_SUMMARY=${FUNCTIONAL_PHASE3_EGGNOG_SUMMARY:-<config default>}"
+echo "FUNCTIONAL_PHASE3_EGGNOG_COMBINED_ANNOTATIONS=${FUNCTIONAL_PHASE3_EGGNOG_COMBINED_ANNOTATIONS:-<config default>}"
+echo "FUNCTIONAL_PHASE3_DSX_AUDIT=${FUNCTIONAL_PHASE3_DSX_AUDIT:-<config default>}"
+echo "FUNCTIONAL_PHASE3_PHASE2_SUMMARY=${FUNCTIONAL_PHASE3_PHASE2_SUMMARY:-<config default>}"
+echo "FUNCTIONAL_PHASE3_PHASE1_SUMMARY=${FUNCTIONAL_PHASE3_PHASE1_SUMMARY:-<config default>}"
+echo "FUNCTIONAL_PHASE3_REQUIRE_EXISTING=${FUNCTIONAL_PHASE3_REQUIRE_EXISTING:-<config default>}"
+echo "RUN_ISOSEQ_EVIDENCE=${RUN_ISOSEQ_EVIDENCE:-<config default>}"
+echo "RUN_RNASEQ_EVIDENCE=${RUN_RNASEQ_EVIDENCE:-<config default>}"
+echo "RUN_PROTEIN_EVIDENCE=${RUN_PROTEIN_EVIDENCE:-<config default>}"
+echo "RUN_BRAKER3=${RUN_BRAKER3:-<config default>}"
+echo "RUN_PASA=${RUN_PASA:-<config default>}"
+echo "RUN_HIFIASM_ONT=${RUN_HIFIASM_ONT:-<config default>}"
+echo "HIFIASM_BIN=${HIFIASM_BIN:-<config default>}"
+echo "HIFIASM_EXTRA_ARGS=${HIFIASM_EXTRA_ARGS:-<config default>}"
+"$NF_BIN" -version || true
+
+echo "Config-resolved manifests/paths should come from nextflow.config unless overridden."
+echo "Command:"
+printf '  %q' "${NF_CMD[@]}"
+echo
+echo "============================================================"
+
+exec "${NF_CMD[@]}"
+
+
+### USAGE ###
+#
+# Standard full run:
+# sbatch Run_nf_gen-annot.sh
+#
+# Resume an existing completed/partial run tag:
+# sbatch --export=ALL,RESUME=true,RUN_TAG=<original_run_tag> Run_nf_gen-annot.sh
+#
+# Annotation evidence-prep pass using pass2 files and an explicit expanded manifest:
+# sbatch --export=ALL,MODE=annotation_prep,RESUME=true,RUN_TAG=<original_run_tag>,\
+#   MAIN_NF=main.annotation_pass2.nf,CONFIG=nextflow.annotation_pass2.config,\
+#   ANNOTATIONSHEET=/scratch/vzf0010/gen_annot/manifests/annotationsheet.tsv \
+#   Run_nf_gen-annot.sh
+#
+# Functional annotation Phase 1 smoke test only:
+# sbatch --export=ALL,MODE=functional_phase1 \
+#   Run_nf_gen-annot.sh
+#
+# Functional annotation Phase 1 with explicit phase1 files:
+# sbatch --export=ALL,MODE=functional_phase1,\
+#   MAIN_NF=main.functional_phase1.nf,CONFIG=nextflow.functional_phase1.config,\
+#   FUNCTIONAL_ANNOTATIONSHEET=/scratch/vzf0010/gen_annot/manifests/functional_annotation.tsv \
+#   Run_nf_gen-annot.sh
+#
+# Functional annotation Phase 2 EggNOG, Zerene-only by default:
+# sbatch --export=ALL,MODE=functional_phase2_eggnog,\
+#   MAIN_NF=main.functional_phase2.nf,CONFIG=nextflow.functional_phase2.config,\
+#   FUNCTIONAL_SPECIES_INCLUDE=zerene_cesonia \
+#   Run_nf_gen-annot.sh
+#
+# Optional dsx-only EggNOG smoke test, much faster than whole-proteome EggNOG:
+# sbatch --export=ALL,MODE=functional_phase2_eggnog,\
+#   MAIN_NF=main.functional_phase2.nf,CONFIG=nextflow.functional_phase2.config,\
+#   FUNCTIONAL_SPECIES_INCLUDE=zerene_cesonia,\
+#   FUNCTIONAL_EGGNOG_SUBSET_IDS=Zces_curated_dsxA.t1,Zces_curated_dsxB.t1 \
+#   Run_nf_gen-annot.sh
+#
+# Functional annotation Phase 3 final reporting only. This consumes existing
+# Phase 1/2 outputs and does not rerun EggNOG or genome-build branches:
+# sbatch --export=ALL,MODE=functional_phase3_summary,\
+#   FUNCTIONAL_SPECIES_INCLUDE=zerene_cesonia,FUNCTIONAL_PHASE3_SPECIES=zerene_cesonia \
+#   Run_nf_gen-annot.sh
+#
+# Turn on BRAKER only after the braker.pl smoke test passes:
+# sbatch --export=ALL,MODE=annotation_braker,RESUME=true,RUN_TAG=<original_run_tag> Run_nf_gen-annot.sh

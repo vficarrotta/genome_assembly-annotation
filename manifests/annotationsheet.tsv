@@ -1,0 +1,5 @@
+genome_id	species	evidence_type	sample_id	transcripts_fasta	flnc_bam	proteins_faa	rnaseq_r1	rnaseq_r2	run_annotation
+zc_ont_v1	Zerene_cesonia	isoseq	1_MFW	/scratch/vzf0010/kinnex_dec2025/1_MFW/ANALYSIS/SMRT13.1_Iso-seq_Dec042025/transcripts.fasta	/scratch/vzf0010/kinnex_dec2025/1_MFW/ANALYSIS/SMRT13.1_Iso-seq_Dec042025/flnc.bam				true
+zc_ont_v1	Zerene_cesonia	isoseq	2_MHW	/scratch/vzf0010/kinnex_dec2025/2_MHW/ANALYSIS/SMRT13.1_Iso-seq_Dec042025/transcripts.fasta	/scratch/vzf0010/kinnex_dec2025/2_MHW/ANALYSIS/SMRT13.1_Iso-seq_Dec042025/flnc.bam				true
+zc_ont_v1	Zerene_cesonia	isoseq	5_FFW	/scratch/vzf0010/kinnex_dec2025/5_FFW/ANALYSIS/SMRT13.1_Iso-seq_Dec042025/transcripts.fasta	/scratch/vzf0010/kinnex_dec2025/5_FFW/ANALYSIS/SMRT13.1_Iso-seq_Dec042025/flnc.bam				true
+zc_ont_v1	Zerene_cesonia	isoseq	6_FHW	/scratch/vzf0010/kinnex_dec2025/6_FHW/ANALYSIS/SMRT13.1_Iso-seq_Dec042025/transcripts.fasta	/scratch/vzf0010/kinnex_dec2025/6_FHW/ANALYSIS/SMRT13.1_Iso-seq_Dec042025/flnc.bam				true
