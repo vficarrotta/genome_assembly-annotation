@@ -17,6 +17,8 @@ dag.html
 
 # Agent instruction/guide
 docs/
+!docs/
+!docs/ENTRYPOINTS.md
 
 # Large pipeline outputs
 results/

@@ -5,13 +5,12 @@ nextflow.enable.dsl=2
 
   Current project assumptions
   ---------------------------
-  - Assembly input for both species is ONT WGS (fastq_pass/*.fastq.gz)
-  - Zerene cesonia is a one-off rich-evidence case: sex-specific pupal-wing Iso-Seq plus bulk RNA-seq across multiple developmental time points/body parts
-  - Other Pierid genomes are expected to use a standardized short-read RNA-seq evidence design
+  - Assembly input is ONT WGS (fastq_pass/*.fastq.gz)
+  - Annotation evidence can include Iso-Seq, short-read RNA-seq, and protein evidence.
 
   This workflow is split:
     1) genome build (ONT -> polished/masked assembly)
-    2) annotation evidence prep (optional; currently strongest for Zerene Iso-Seq)
+    2) annotation evidence prep and optional gene prediction
 
   Notes
   -----
@@ -52,7 +51,9 @@ params.run_functional_phase3_summary = params.run_functional_phase3_summary == n
 
 params.busco_lineage      = params.busco_lineage      ?: "insecta_odb10"
 params.flye_genome_size   = params.flye_genome_size   ?: null
-params.medaka_model       = params.medaka_model       ?: ""
+params.polish_strategy    = params.polish_strategy    ?: "racon_medaka"
+params.medaka_model       = params.medaka_model       ?: "auto"
+params.racon_rounds       = params.racon_rounds       == null ? 1 : params.racon_rounds
 params.threads_default    = params.threads_default    ?: 16
 params.use_fastq_fail     = params.use_fastq_fail     == null ? false : params.use_fastq_fail
 params.annotation_mode    = params.annotation_mode    ?: "evidence_prep"   // evidence_prep for now
@@ -86,7 +87,7 @@ params.functional_eggnog_data_dir = params.functional_eggnog_data_dir ?: "/scrat
 params.functional_eggnog_dmnd_db = params.functional_eggnog_dmnd_db ?: "/scratch/vzf0010/eggnog_db/eggnog_proteins.dmnd"
 params.functional_eggnog_extra_args = params.functional_eggnog_extra_args ?: ""
 params.functional_eggnog_subset_ids = params.functional_eggnog_subset_ids ?: ""
-params.functional_dsx_ids = params.functional_dsx_ids ?: "Zces_curated_dsxA.t1,Zces_curated_dsxB.t1"
+params.functional_dsx_ids = params.functional_dsx_ids ?: ""
 params.functional_require_dsx_propagation = params.functional_require_dsx_propagation == null ? true : params.functional_require_dsx_propagation
 params.functional_phase3_species = params.functional_phase3_species ?: ""
 params.functional_phase3_eggnog_summary = params.functional_phase3_eggnog_summary ?: "${params.outdir}/80_functional_annotation/90_phase2_eggnog_summary/functional_eggnog_summary.tsv"
@@ -100,6 +101,18 @@ params.entry_genome_id    = params.entry_genome_id    ?: ""
 params.entry_species      = params.entry_species      ?: "entry_species"
 params.entry_genome_size  = params.entry_genome_size  ?: ""
 params.entry_sex          = params.entry_sex          ?: "unknown"
+params.entry_run_tag      = params.entry_run_tag      ?: ""
+params.entry_assembly_stage = params.entry_assembly_stage ?: ""
+params.entry_repeat_stage = params.entry_repeat_stage ?: ""
+params.entry_annotation_stage = params.entry_annotation_stage ?: ""
+params.entry_assembly_manifest = params.entry_assembly_manifest ?: "${workflow.projectDir}/manifests/assembly_outputs.tsv"
+params.entry_repeat_manifest = params.entry_repeat_manifest ?: "${workflow.projectDir}/manifests/repeat_outputs.tsv"
+params.entry_structural_manifest = params.entry_structural_manifest ?: "${workflow.projectDir}/manifests/structural_annotation_outputs.tsv"
+params.entry_gff3 = params.entry_gff3 ?: ""
+params.entry_gtf = params.entry_gtf ?: ""
+params.entry_protein_fasta = params.entry_protein_fasta ?: ""
+params.entry_cds_fasta = params.entry_cds_fasta ?: ""
+params.run_tag = params.run_tag ?: (System.getenv('RUN_TAG') ?: "unknown_run")
 
 // --------------------------------------------
 // Helpers
@@ -173,6 +186,157 @@ def explicitGenomeChannel(entryName) {
   return Channel.of(tuple(meta, genomeFa))
 }
 
+def readTsvRows(pathObj, entryName) {
+  if(!pathObj.exists()) die("ENTRY ${entryName} manifest not found: ${pathObj}")
+  def lines = pathObj.readLines().findAll { it.trim() && !it.startsWith('#') }
+  if(lines.isEmpty()) die("ENTRY ${entryName} manifest is empty: ${pathObj}")
+  def header = lines[0].split('\t', -1).collect { it.trim() }
+  return lines.drop(1).collect { line ->
+    def fields = line.split('\t', -1)
+    def row = [:]
+    header.eachWithIndex { h, i -> row[h] = i < fields.size() ? fields[i].trim() : '' }
+    row
+  }
+}
+
+def requireExistingPath(pathText, entryName, columnName) {
+  def p = file(pathText)
+  if(!p.exists()) die("ENTRY ${entryName} resolved ${columnName} does not exist: ${pathText}")
+  return p
+}
+
+def selectHandoffRow(rows, entryName, stageParam, finalColumnName='is_final') {
+  def genomeId = cleanString(params.entry_genome_id)
+  def runTag = cleanString(params.entry_run_tag)
+  def stage = cleanString(stageParam)
+  def selected = rows
+
+  if(genomeId) selected = selected.findAll { it.genome_id == genomeId }
+  if(runTag) selected = selected.findAll { it.run_tag == runTag }
+  if(stage) selected = selected.findAll { it.stage == stage }
+  if(!genomeId && !runTag && !stage) selected = selected.findAll { (it[finalColumnName] ?: '').toLowerCase() == 'true' }
+
+  if(selected.isEmpty()) die("ENTRY ${entryName} could not resolve a handoff row from genome_id='${genomeId}', run_tag='${runTag}', stage='${stage}'")
+  if(selected.size() > 1) die("ENTRY ${entryName} handoff lookup is ambiguous (${selected.size()} rows); set ENTRY_GENOME_ID, ENTRY_RUN_TAG, or stage")
+  return selected[0]
+}
+
+def assemblyHandoffGenomeChannel(entryName) {
+  if(cleanString(params.entry_genome_fasta)) return explicitGenomeChannel(entryName)
+  def row = selectHandoffRow(readTsvRows(file(params.entry_assembly_manifest), entryName), entryName, params.entry_assembly_stage)
+  def fasta = requireExistingPath(row.fasta_path, entryName, 'fasta_path')
+  def meta = [
+    id          : row.genome_id,
+    species     : row.species ?: cleanString(params.entry_species) ?: 'entry_species',
+    genome_size : cleanString(params.entry_genome_size),
+    sex         : cleanString(params.entry_sex) ?: 'unknown',
+    ref_fasta   : row.fasta_path,
+    notes       : "Resolved from ${params.entry_assembly_manifest}"
+  ]
+  return Channel.of(tuple(meta, fasta))
+}
+
+def repeatHandoffGenomeChannel(entryName) {
+  if(cleanString(params.entry_genome_fasta)) return explicitGenomeChannel(entryName)
+  def row = selectHandoffRow(readTsvRows(file(params.entry_repeat_manifest), entryName), entryName, params.entry_repeat_stage)
+  def fasta = requireExistingPath(row.fasta_path, entryName, 'fasta_path')
+  def meta = [
+    id          : row.genome_id,
+    species     : row.species ?: cleanString(params.entry_species) ?: 'entry_species',
+    genome_size : cleanString(params.entry_genome_size),
+    sex         : cleanString(params.entry_sex) ?: 'unknown',
+    ref_fasta   : row.fasta_path,
+    notes       : "Resolved from ${params.entry_repeat_manifest}"
+  ]
+  return Channel.of(tuple(meta, fasta))
+}
+
+def structuralFunctionalMetaChannel(entryName) {
+  def explicit = [
+    gff3: cleanString(params.entry_gff3),
+    gtf: cleanString(params.entry_gtf),
+    protein_fasta: cleanString(params.entry_protein_fasta),
+    cds_fasta: cleanString(params.entry_cds_fasta)
+  ]
+
+  def meta
+  if(explicit.values().every { it }) {
+    explicit.each { k, v -> requireExistingPath(v, entryName, k) }
+    def genomeId = cleanString(params.entry_genome_id)
+    if(!genomeId) die("ENTRY ${entryName} explicit annotation paths require --entry_genome_id")
+    meta = [
+      species: cleanString(params.entry_species) ?: genomeId,
+      assembly_name: genomeId,
+      genome_fasta: cleanString(params.entry_genome_fasta),
+      gff3: explicit.gff3,
+      gtf: explicit.gtf,
+      protein_fasta: explicit.protein_fasta,
+      cds_fasta: explicit.cds_fasta,
+      functional_annotation_tsv: '',
+      dsxA: '',
+      dsxB: '',
+      dsx_genomic_region: '',
+      dsx_protein_fasta: '',
+      dsx_cds_fasta: '',
+      manuscript_doi: '',
+      source_url: '',
+      resource_role: 'structural_handoff',
+      notes: "Explicit annotation products supplied to ENTRY ${entryName}"
+    ]
+    return Channel.of(meta)
+  }
+
+  if(explicit.values().any { it }) {
+    die("ENTRY ${entryName} explicit annotation handoff requires all of ENTRY_GFF3, ENTRY_GTF, ENTRY_PROTEIN_FASTA, and ENTRY_CDS_FASTA")
+  }
+
+  def rows = readTsvRows(file(params.entry_structural_manifest), entryName)
+  def genomeId = cleanString(params.entry_genome_id)
+  def runTag = cleanString(params.entry_run_tag)
+  def stage = cleanString(params.entry_annotation_stage)
+  def selected = rows
+  if(genomeId) selected = selected.findAll { it.genome_id == genomeId }
+  if(runTag) selected = selected.findAll { it.run_tag == runTag }
+  if(stage) selected = selected.findAll { it.stage == stage }
+  selected = selected.findAll { (it.is_final ?: '').toLowerCase() == 'true' }
+  if(selected.isEmpty()) die("ENTRY ${entryName} could not resolve annotation products from ${params.entry_structural_manifest}")
+
+  def grouped = selected.groupBy { "${it.genome_id}\t${it.run_tag}\t${it.stage}" }
+  def complete = grouped.findAll { key, vals ->
+    def artifacts = vals.collect { it.artifact } as Set
+    ['gff3','gtf','protein_fasta','cds_fasta'].every { artifacts.contains(it) }
+  }
+  if(complete.isEmpty()) die("ENTRY ${entryName} found no complete gff3/gtf/protein_fasta/cds_fasta handoff set")
+  if(complete.size() > 1) die("ENTRY ${entryName} annotation handoff lookup is ambiguous (${complete.size()} complete sets); set ENTRY_GENOME_ID, ENTRY_RUN_TAG, or ENTRY_ANNOTATION_STAGE")
+
+  def vals = complete.values()[0]
+  def byArtifact = vals.collectEntries { [(it.artifact): it] }
+  ['gff3','gtf','protein_fasta','cds_fasta'].each { artifact ->
+    requireExistingPath(byArtifact[artifact].path, entryName, artifact)
+  }
+  def first = vals[0]
+  meta = [
+    species: first.species ?: first.genome_id,
+    assembly_name: first.genome_id,
+    genome_fasta: '',
+    gff3: byArtifact.gff3.path,
+    gtf: byArtifact.gtf.path,
+    protein_fasta: byArtifact.protein_fasta.path,
+    cds_fasta: byArtifact.cds_fasta.path,
+    functional_annotation_tsv: '',
+    dsxA: '',
+    dsxB: '',
+    dsx_genomic_region: '',
+    dsx_protein_fasta: '',
+    dsx_cds_fasta: '',
+    manuscript_doi: '',
+    source_url: '',
+    resource_role: 'structural_handoff',
+    notes: "Resolved from ${params.entry_structural_manifest}"
+  ]
+  return Channel.of(meta)
+}
+
 def requireGenomeIdInTsv(pathObj, idColumn, genomeId, entryName) {
   if(!pathObj.exists()) die("ENTRY ${entryName} required manifest not found: ${pathObj}")
   def lines = pathObj.readLines()
@@ -187,6 +351,21 @@ def requireGenomeIdInTsv(pathObj, idColumn, genomeId, entryName) {
   if(!found) die("ENTRY ${entryName} could not find ${idColumn}=${genomeId} in ${pathObj}")
 }
 
+def VALID_POLISH_STRATEGIES = ['racon_medaka', 'medaka_only', 'racon_only', 'none']
+if(!(cleanString(params.polish_strategy) in VALID_POLISH_STRATEGIES)) {
+  die("Invalid polish_strategy '${params.polish_strategy}'. Expected one of: ${VALID_POLISH_STRATEGIES.join(', ')}")
+}
+
+def RACON_ROUNDS = 0
+try {
+  RACON_ROUNDS = cleanString(params.racon_rounds) as Integer
+} catch(Exception e) {
+  die("Invalid racon_rounds '${params.racon_rounds}'. Expected a non-negative integer.")
+}
+if(RACON_ROUNDS < 0) {
+  die("Invalid racon_rounds '${params.racon_rounds}'. Expected a non-negative integer.")
+}
+
 // --------------------------------------------
 // Input parsing
 // --------------------------------------------
@@ -194,8 +373,8 @@ def requireGenomeIdInTsv(pathObj, idColumn, genomeId, entryName) {
 // genome_id  species  ont_pass_glob  genome_size  sex  ref_fasta  notes
 //
 // Ex:
-// zc_v2   Zerene_cesonia   /scratch/vzf0010/gen_annot/SouthernDog_ZeCe_246ngInput_WGS_02062026/AUJRC018/20260206_0902_MN39112_FBF75076_2b34587c/fastq_pass/*.fastq.gz   350m   mixed   /path/to/old_zc.fa   ONT build for Zerene
-// so_v1   Eurema_nicippe   /scratch/vzf0010/gen_annot/SleepyOrange_EuNi_210ngInput_WGS_121725/no_sample_id/20251217_1204_MN39112_FBE88834_65d3aa0d/fastq_pass/*.fastq.gz   350m   mixed   /path/to/old_so.fa   ONT build for Sleepy Orange
+// genome_a   Species_one   /path/to/genome_a/fastq_pass/*.fastq.gz   350m   mixed   /path/to/previous_genome_a.fa   ONT build
+// genome_b   Species_two   /path/to/genome_b/fastq_pass/*.fastq.gz   350m   mixed   /path/to/previous_genome_b.fa   ONT build
 
 def GENOMESHEET_FILE = file(params.genomesheet)
 if( !GENOMESHEET_FILE.exists() ) die("genomesheet not found: ${params.genomesheet}")
@@ -223,11 +402,12 @@ Channel
 
       tuple(meta, passReads)
   }
+  .filter { meta, passReads -> !cleanString(params.entry_genome_id) || meta.id == cleanString(params.entry_genome_id) }
   .set { GENOME_READS }
 
 // annotationsheet.tsv columns (tab-separated; optional file)
-// This manifest intentionally supports Zerene as a one-off rich-evidence case while
-// allowing the other genomes to use a standardized short-read RNA-seq design.
+// This manifest supports mixed evidence designs while allowing standardized
+// short-read RNA-seq evidence for genome-generic runs.
 //
 // Required core columns:
 // genome_id  species  evidence_type  sample_id  run_annotation
@@ -241,12 +421,9 @@ Channel
 //   rnaseq_short,rnaseq Illumina short-read RNA-seq evidence, aligned with STAR
 //   protein             protein FASTA evidence for homology support/miniprot/BRAKER3
 //
-// Zerene examples:
-// zc_v2 Zerene_cesonia isoseq       zc_M_pupal_wing_isoseq /path/transcripts.fa . . . . pupal_wing pupal male   NA     NA        PacBio_Kinnex true sex-specific Iso-Seq
-// zc_v2 Zerene_cesonia rnaseq_short zc_larva_body_rna      . . /path/R1.fq.gz /path/R2.fq.gz . whole_body larva mixed paired unstranded Illumina true developmental RNA
-//
-// Standardized non-Zerene example:
-// so_v1 Eurema_nicippe rnaseq_short so_head_rna . . /path/R1.fq.gz /path/R2.fq.gz . head adult mixed paired unstranded Illumina true standardized RNA
+// Examples:
+// genome_a Species_one isoseq       sample_isoseq /path/transcripts.fa . . . . tissue stage sex NA NA PacBio_Kinnex true Iso-Seq evidence
+// genome_a Species_one rnaseq_short sample_rna    . . /path/R1.fq.gz /path/R2.fq.gz . tissue stage sex paired unstranded Illumina true RNA evidence
 
 def ANNOTATIONSHEET_FILE = file(params.annotationsheet)
 
@@ -775,8 +952,10 @@ process POLISH_RACON {
   output:
     tuple val(meta), path("racon/racon.fasta"), emit: racon_asm
     tuple val(meta), path("assembly_evidence/*"), emit: evidence_files
+    path("racon_round_manifest_fragment.tsv"), emit: round_manifest_fragment
 
   script:
+  def rounds = RACON_ROUNDS
   """
   set -euo pipefail
   module load minimap2/2.26
@@ -788,29 +967,46 @@ process POLISH_RACON {
   echo "=== DEBUG POLISH_RACON ==="
   echo "asm: ${asm}"
   echo "ont_reads: ${ont_reads}"
+  echo "racon_rounds: ${rounds}"
   echo "=========================="
-  cat > racon/command.sh <<'EOF'
-zcat ${ont_reads.join(' ')} | gzip -c > racon/reads.fastq.gz
-minimap2 -x map-ont -t ${task.cpus} racon/input.fasta racon/reads.fastq.gz > racon/reads.paf
-racon -t ${task.cpus} racon/reads.fastq.gz racon/reads.paf racon/input.fasta > racon/racon.fasta
-EOF
 
   zcat ${ont_reads.join(' ')} | gzip -c > racon/reads.fastq.gz
 
   test -s racon/reads.fastq.gz
 
-  minimap2 -x map-ont -t ${task.cpus} racon/input.fasta racon/reads.fastq.gz > racon/reads.paf 2> racon/minimap2.stderr
-  test -s racon/reads.paf
+  CURRENT_ASM="racon/input.fasta"
+  : > racon/command.sh
 
-  racon -t ${task.cpus} racon/reads.fastq.gz racon/reads.paf racon/input.fasta > racon/racon.fasta 2> racon/racon.stderr
+  if [[ ${rounds} -eq 0 ]]; then
+    echo "cp racon/input.fasta racon/racon.fasta" >> racon/command.sh
+    cp racon/input.fasta racon/racon.fasta
+  else
+    for round in \$(seq 1 ${rounds}); do
+      round_dir="racon/round_\${round}"
+      mkdir -p "\$round_dir"
+      {
+        echo "minimap2 -x map-ont -t ${task.cpus} \${CURRENT_ASM} racon/reads.fastq.gz > \${round_dir}/reads.paf"
+        echo "racon -t ${task.cpus} racon/reads.fastq.gz \${round_dir}/reads.paf \${CURRENT_ASM} > \${round_dir}/racon.fasta"
+      } >> racon/command.sh
+      minimap2 -x map-ont -t ${task.cpus} "\$CURRENT_ASM" racon/reads.fastq.gz > "\$round_dir/reads.paf" 2> "\$round_dir/minimap2.stderr"
+      test -s "\$round_dir/reads.paf"
+      racon -t ${task.cpus} racon/reads.fastq.gz "\$round_dir/reads.paf" "\$CURRENT_ASM" > "\$round_dir/racon.fasta" 2> "\$round_dir/racon.stderr"
+      test -s "\$round_dir/racon.fasta"
+      cp "\$round_dir/racon.fasta" "racon/racon_round_\${round}.fasta"
+      CURRENT_ASM="\$round_dir/racon.fasta"
+    done
+    cp "\$CURRENT_ASM" racon/racon.fasta
+  fi
+
   test -s racon/racon.fasta
 
   mkdir -p assembly_evidence
   cp racon/racon.fasta assembly_evidence/
   cp racon/command.sh assembly_evidence/
-  for f in racon/minimap2.stderr racon/racon.stderr; do
+  for f in racon/racon_round_*.fasta racon/round_*/*.stderr racon/round_*/*.paf; do
     [[ -e "\$f" ]] && cp "\$f" assembly_evidence/
   done
+  printf 'racon_rounds\t%s\\n' "${rounds}" > assembly_evidence/racon_rounds.tsv
   {
     printf 'tool\tpath\tversion\\n'
     printf 'racon\t%s\t' "\$(command -v racon || true)"
@@ -842,11 +1038,49 @@ def sha256(path):
     return h.hexdigest()
 
 print("stage\tartifact\trelative_path\tsize\tSHA256\ttool\ttool_version")
-for path in sorted(root.rglob("*")):
+  for path in sorted(root.rglob("*")):
     if not path.is_file() or path.name.endswith(".artifacts.tsv"):
         continue
     rel = path.relative_to(root).as_posix()
     print(f"{stage}\t{rel}\t{stage}/{rel}\t{path.stat().st_size}\t{sha256(path)}\t{tool}\t{version}")
+PY
+  python3 - "${meta.id}" "${meta.species}" "${params.run_tag}" "${params.polish_strategy}" "${params.outdir}" <<'PY' > racon_round_manifest_fragment.tsv
+from pathlib import Path
+import csv
+import hashlib
+import sys
+from datetime import datetime, timezone
+
+genome_id, species, run_tag, polish_strategy, outdir = sys.argv[1:6]
+created_at = datetime.now(timezone.utc).isoformat()
+
+def sha256(path):
+    h = hashlib.sha256()
+    with open(path, 'rb') as handle:
+        for block in iter(lambda: handle.read(1024 * 1024), b''):
+            h.update(block)
+    return h.hexdigest()
+
+fieldnames = ['genome_id','species','run_tag','assembler','polish_strategy','stage','fasta_path','size_bytes','sha256','is_final','created_at']
+rows = []
+for path in sorted(Path('racon').glob('racon_round_*.fasta')):
+    rows.append({
+        'genome_id': genome_id,
+        'species': species,
+        'run_tag': run_tag,
+        'assembler': 'Flye',
+        'polish_strategy': polish_strategy,
+        'stage': path.stem,
+        'fasta_path': str(Path(outdir) / genome_id / 'assembly_stages' / '03_racon' / path.name),
+        'size_bytes': str(path.stat().st_size),
+        'sha256': sha256(path),
+        'is_final': 'false',
+        'created_at': created_at,
+    })
+with open('racon_round_manifest_fragment.tsv', 'w', newline='') as handle:
+    writer = csv.DictWriter(handle, fieldnames=fieldnames, delimiter='\\t', lineterminator='\\n')
+    writer.writeheader()
+    writer.writerows(rows)
 PY
   """
 }
@@ -870,8 +1104,7 @@ process POLISH_MEDAKA {
     tuple val(meta), path("assembly_evidence/*"), emit: evidence_files
 
   script:
-  def modelOpt = params.medaka_model ? "-m ${params.medaka_model}" : ""
-  def medakaSif = "/home/vzf0010/apps/containers/medaka/medaka_v2.2.0.sif"
+  def medakaSif = params.medaka_img
   """
   set -euo pipefail
   module load singularity/3.8.4
@@ -881,40 +1114,70 @@ process POLISH_MEDAKA {
 
   zcat ${ont_reads.join(' ')} | gzip -c > medaka/reads.fastq.gz
   test -s medaka/reads.fastq.gz
-  cat > medaka/command.sh <<'EOF'
+
+  MEDAKA_IMG="${medakaSif}"
+  REQUESTED_MODEL="${params.medaka_model}"
+  if [[ -z "\$MEDAKA_IMG" ]]; then
+    echo "ERROR: params.medaka_img is required for Medaka polishing" >&2
+    exit 1
+  fi
+
+  if [[ "\$REQUESTED_MODEL" == "auto" ]]; then
+    if ! singularity exec \\
+      -B /home -B /scratch -B /mmfs1 -B /tmp \\
+      "\$MEDAKA_IMG" \\
+      medaka tools resolve_model --auto_model consensus --reads medaka/reads.fastq.gz \\
+      > medaka/selected_model.txt 2> medaka/resolve_model.stderr; then
+      echo "ERROR: Medaka model auto-resolution failed; see medaka/resolve_model.stderr" >&2
+      exit 1
+    fi
+    SELECTED_MODEL="\$(awk 'NF{last=\$NF} END{print last}' medaka/selected_model.txt)"
+    if [[ -z "\$SELECTED_MODEL" ]]; then
+      echo "ERROR: Medaka model auto-resolution produced an empty model; see medaka/selected_model.txt and medaka/resolve_model.stderr" >&2
+      exit 1
+    fi
+  else
+    SELECTED_MODEL="\$REQUESTED_MODEL"
+    printf '%s\\n' "\$SELECTED_MODEL" > medaka/selected_model.txt
+    : > medaka/resolve_model.stderr
+  fi
+
+  cat > medaka/command.sh <<EOF
 singularity exec \\
   -B /home -B /scratch -B /mmfs1 -B /tmp \\
-  ${medakaSif} \\
+  "\$MEDAKA_IMG" \\
   medaka_consensus \\
     -i medaka/reads.fastq.gz \\
     -d medaka/input.fasta \\
     -o medaka \\
     -t ${task.cpus} \\
-    ${modelOpt}
+    -m "\$SELECTED_MODEL"
 EOF
 
   singularity exec \
     -B /home -B /scratch -B /mmfs1 -B /tmp \
-    ${medakaSif} \
+    "\$MEDAKA_IMG" \
     medaka_consensus \
       -i medaka/reads.fastq.gz \
       -d medaka/input.fasta \
       -o medaka \
       -t ${task.cpus} \
-      ${modelOpt}
+      -m "\$SELECTED_MODEL"
 
   test -s medaka/consensus.fasta
 
   mkdir -p assembly_evidence
   cp medaka/consensus.fasta assembly_evidence/
   cp medaka/command.sh assembly_evidence/
+  cp medaka/selected_model.txt assembly_evidence/
+  cp medaka/resolve_model.stderr assembly_evidence/
   for f in medaka/*.log medaka/*.txt medaka/*.stderr medaka/*.out; do
     [[ -e "\$f" ]] && cp "\$f" assembly_evidence/
   done
   {
     printf 'tool\tpath\tversion\\n'
-    printf 'medaka\t%s\t' "${medakaSif}"
-    singularity exec -B /home -B /scratch -B /mmfs1 -B /tmp ${medakaSif} medaka --version 2>&1 | head -n 1 || true
+    printf 'medaka\t%s\t' "\$MEDAKA_IMG"
+    singularity exec -B /home -B /scratch -B /mmfs1 -B /tmp "\$MEDAKA_IMG" medaka --version 2>&1 | head -n 1 || true
     printf 'singularity\t%s\t' "\$(command -v singularity || true)"
     singularity --version 2>&1 | head -n 1 || true
   } > assembly_evidence/tool_versions.tsv
@@ -3448,13 +3711,12 @@ Contents
 Interpretation
 --------------
 This bundle separates annotation evidence from final structural annotation.
-For Zerene, the evidence can include sex-specific pupal-wing Iso-Seq plus broader developmental/body-part short-read RNA-seq.
-For the other genomes, the intended standard evidence path is short-read RNA-seq with STAR alignment, StringTie transcript evidence, optional protein homology, and optional BRAKER3 prediction.
+Evidence can include Iso-Seq, short-read RNA-seq with STAR alignment, StringTie transcript evidence, optional protein homology, and optional BRAKER3 prediction.
 
 Review order
 ------------------------
 1. Check STAR Log.final.out files and RNA-seq BAM coverage.
-2. Review Iso-Seq merged StringTie structures for Zerene-specific transcript support.
+2. Review Iso-Seq merged StringTie structures when Iso-Seq evidence is present.
 3. Review RNA-seq merged StringTie structures for broader tissue/developmental support.
 4. Add or validate protein evidence before enabling BRAKER3 as the final structural annotation stage.
 TXT
@@ -3672,11 +3934,313 @@ PY
   """
 }
 
+process ASSEMBLY_OUTPUT_FRAGMENT {
+  tag { "${meta.id}:${stage}" }
+  label 'qc'
+
+  input:
+    tuple val(meta), val(stage), path(fasta), val(is_final)
+
+  output:
+    path("assembly_manifest_fragment.tsv"), emit: fragment
+
+  script:
+  def runTag = params.run_tag
+  def polishStrategy = params.polish_strategy
+  def outdir = params.outdir
+  """
+  set -euo pipefail
+  python3 - "${meta.id}" "${meta.species}" "${runTag}" "${polishStrategy}" "${stage}" "${is_final}" "${outdir}" "${fasta}" <<'PY' > assembly_manifest_fragment.tsv
+from pathlib import Path
+import hashlib, sys
+from datetime import datetime, timezone
+
+genome_id, species, run_tag, polish_strategy, stage, is_final, outdir, fasta = sys.argv[1:9]
+fasta_path = Path(fasta)
+
+def sha256(path):
+    h = hashlib.sha256()
+    with open(path, 'rb') as handle:
+        for block in iter(lambda: handle.read(1024 * 1024), b''):
+            h.update(block)
+    return h.hexdigest()
+
+def published_path(stage, name):
+    base = Path(outdir) / genome_id
+    if stage == 'flye':
+        return base / '02_assembly_flye' / 'assembly.fasta'
+    if stage == 'purged':
+        return base / '03_purge_dups' / 'purged.fa'
+    if stage == 'racon':
+        return base / '04_polish_racon' / 'racon.fasta'
+    if stage == 'medaka':
+        return base / '05_polish_medaka' / 'consensus.fasta'
+    if stage == 'hifiasm_ont_primary':
+        return base / '02_assembly_hifiasm_ont' / name
+    if stage == 'final_assembly':
+        if name == 'assembly.fasta':
+            return base / '02_assembly_flye' / name
+        if name == 'purged.fa':
+            return base / '03_purge_dups' / name
+        if name == 'racon.fasta':
+            return base / '04_polish_racon' / name
+        if name == 'consensus.fasta':
+            return base / '05_polish_medaka' / name
+        if 'hifiasm_ont' in name:
+            return base / '02_assembly_hifiasm_ont' / name
+    return base / 'assembly_stages' / stage / name
+
+assembler = 'hifiasm-ONT' if stage == 'hifiasm_ont_primary' else 'Flye'
+if stage in ['purged', 'racon', 'medaka', 'final_assembly']:
+    assembler = 'Flye'
+published = published_path(stage, fasta_path.name)
+created_at = datetime.now(timezone.utc).isoformat()
+print('genome_id\tspecies\trun_tag\tassembler\tpolish_strategy\tstage\tfasta_path\tsize_bytes\tsha256\tis_final\tcreated_at')
+print('\\t'.join([
+    genome_id,
+    species,
+    run_tag,
+    assembler,
+    polish_strategy,
+    stage,
+    str(published),
+    str(fasta_path.stat().st_size),
+    sha256(fasta_path),
+    str(is_final).lower(),
+    created_at,
+]))
+PY
+  """
+}
+
+process MERGE_ASSEMBLY_OUTPUTS {
+  label 'qc'
+  publishDir { "${workflow.projectDir}/manifests" }, mode: params.publishMode, overwrite: true
+
+  input:
+    path fragments
+
+  output:
+    path("assembly_outputs.tsv"), emit: manifest
+
+  script:
+  """
+  set -euo pipefail
+  python3 - ${fragments.join(' ')} <<'PY'
+from pathlib import Path
+import csv, sys
+
+out = Path('assembly_outputs.tsv')
+rows = []
+header = None
+seen = set()
+for frag in sorted(Path(p) for p in sys.argv[1:]):
+    with frag.open(newline='') as handle:
+        reader = csv.DictReader(handle, delimiter='\\t')
+        if header is None:
+            header = reader.fieldnames
+        for row in reader:
+            key = (row.get('genome_id',''), row.get('run_tag',''), row.get('stage',''), row.get('fasta_path',''))
+            if key not in seen:
+                seen.add(key)
+                rows.append(row)
+if header is None:
+    header = ['genome_id','species','run_tag','assembler','polish_strategy','stage','fasta_path','size_bytes','sha256','is_final','created_at']
+rows.sort(key=lambda r: (r.get('genome_id',''), r.get('run_tag',''), r.get('stage',''), r.get('fasta_path','')))
+tmp = out.with_suffix('.tmp')
+with tmp.open('w', newline='') as handle:
+    writer = csv.DictWriter(handle, fieldnames=header, delimiter='\\t', lineterminator='\\n')
+    writer.writeheader()
+    writer.writerows(rows)
+tmp.replace(out)
+PY
+  """
+}
+
+process REPEAT_OUTPUT_FRAGMENT {
+  tag { meta.id }
+  label 'repeat'
+
+  input:
+    tuple val(meta), path(repeat_dir)
+
+  output:
+    path("repeat_manifest_fragment.tsv"), emit: fragment
+
+  script:
+  def runTag = params.run_tag
+  def outdir = params.outdir
+  """
+  set -euo pipefail
+  python3 - "${meta.id}" "${meta.species}" "${runTag}" "${outdir}" "${repeat_dir}" <<'PY' > repeat_manifest_fragment.tsv
+from pathlib import Path
+import hashlib, sys
+from datetime import datetime, timezone
+
+genome_id, species, run_tag, outdir, repeat_dir = sys.argv[1:6]
+root = Path(repeat_dir)
+
+def sha256(path):
+    h = hashlib.sha256()
+    with open(path, 'rb') as handle:
+        for block in iter(lambda: handle.read(1024 * 1024), b''):
+            h.update(block)
+    return h.hexdigest()
+
+rows = []
+for path in sorted(root.glob('*.fa*')):
+    if not path.is_file():
+        continue
+    stage = 'repeatmasker_softmasked' if path.name.endswith('.softmasked.fa') else 'repeatmasker'
+    published = Path(outdir) / genome_id / '08_repeatmasker' / 'repeatmasker' / path.name
+    rows.append((stage, published, path, str(stage == 'repeatmasker_softmasked').lower()))
+
+print('genome_id\\tspecies\\trun_tag\\tstage\\tfasta_path\\tsize_bytes\\tsha256\\tis_final\\tcreated_at')
+created_at = datetime.now(timezone.utc).isoformat()
+for stage, published, path, is_final in rows:
+    print('\\t'.join([genome_id, species, run_tag, stage, str(published), str(path.stat().st_size), sha256(path), is_final, created_at]))
+PY
+  """
+}
+
+process MERGE_REPEAT_OUTPUTS {
+  label 'repeat'
+  publishDir { "${workflow.projectDir}/manifests" }, mode: params.publishMode, overwrite: true
+
+  input:
+    path fragments
+
+  output:
+    path("repeat_outputs.tsv"), emit: manifest
+
+  script:
+  """
+  set -euo pipefail
+  python3 - ${fragments.join(' ')} <<'PY'
+from pathlib import Path
+import csv, sys
+out = Path('repeat_outputs.tsv')
+header = ['genome_id','species','run_tag','stage','fasta_path','size_bytes','sha256','is_final','created_at']
+rows = []
+seen = set()
+for frag in sorted(Path(p) for p in sys.argv[1:]):
+    with frag.open(newline='') as handle:
+        for row in csv.DictReader(handle, delimiter='\\t'):
+            key = (row.get('genome_id',''), row.get('run_tag',''), row.get('stage',''), row.get('fasta_path',''))
+            if key not in seen:
+                seen.add(key)
+                rows.append(row)
+rows.sort(key=lambda r: (r.get('genome_id',''), r.get('run_tag',''), r.get('stage',''), r.get('fasta_path','')))
+tmp = out.with_suffix('.tmp')
+with tmp.open('w', newline='') as handle:
+    writer = csv.DictWriter(handle, fieldnames=header, delimiter='\\t', lineterminator='\\n')
+    writer.writeheader()
+    writer.writerows(rows)
+tmp.replace(out)
+PY
+  """
+}
+
+process STRUCTURAL_OUTPUT_FRAGMENT {
+  tag { gmeta.id }
+  label 'annot'
+
+  input:
+    tuple val(gmeta), path(braker_dir)
+
+  output:
+    path("structural_manifest_fragment.tsv"), emit: fragment
+
+  script:
+  def runTag = params.run_tag
+  def outdir = params.outdir
+  """
+  set -euo pipefail
+  python3 - "${gmeta.id}" "${gmeta.species}" "${runTag}" "${outdir}" "${braker_dir}" <<'PY' > structural_manifest_fragment.tsv
+from pathlib import Path
+import hashlib, sys
+from datetime import datetime, timezone
+
+genome_id, species, run_tag, outdir, braker_dir = sys.argv[1:6]
+root = Path(braker_dir)
+
+def sha256(path):
+    h = hashlib.sha256()
+    with open(path, 'rb') as handle:
+        for block in iter(lambda: handle.read(1024 * 1024), b''):
+            h.update(block)
+    return h.hexdigest()
+
+patterns = {
+    'gff3': ['braker.gff3', '*.gff3'],
+    'gtf': ['braker.gtf', '*.gtf'],
+    'protein_fasta': ['augustus.hints.aa', '*.aa', '*.faa'],
+    'cds_fasta': ['augustus.hints.codingseq', '*.codingseq', '*.cds', '*.ffn'],
+}
+selected = {}
+for artifact, pats in patterns.items():
+    matches = []
+    for pat in pats:
+        matches.extend([p for p in root.rglob(pat) if p.is_file()])
+    if matches:
+        selected[artifact] = sorted(set(matches), key=lambda p: (len(p.parts), str(p)))[0]
+
+print('genome_id\\tspecies\\trun_tag\\tstage\\tartifact\\tpath\\tsize_bytes\\tsha256\\tis_final\\tcreated_at')
+created_at = datetime.now(timezone.utc).isoformat()
+for artifact, path in selected.items():
+    rel = path.relative_to(root)
+    published = Path(outdir) / genome_id / '20_annotation' / '30_braker3' / 'braker3' / rel
+    print('\\t'.join([genome_id, species, run_tag, 'braker3', artifact, str(published), str(path.stat().st_size), sha256(path), 'true', created_at]))
+PY
+  """
+}
+
+process MERGE_STRUCTURAL_OUTPUTS {
+  label 'annot'
+  publishDir { "${workflow.projectDir}/manifests" }, mode: params.publishMode, overwrite: true
+
+  input:
+    path fragments
+
+  output:
+    path("structural_annotation_outputs.tsv"), emit: manifest
+
+  script:
+  """
+  set -euo pipefail
+  python3 - ${fragments.join(' ')} <<'PY'
+from pathlib import Path
+import csv, sys
+out = Path('structural_annotation_outputs.tsv')
+header = ['genome_id','species','run_tag','stage','artifact','path','size_bytes','sha256','is_final','created_at']
+rows = []
+seen = set()
+for frag in sorted(Path(p) for p in sys.argv[1:]):
+    with frag.open(newline='') as handle:
+        for row in csv.DictReader(handle, delimiter='\\t'):
+            key = (row.get('genome_id',''), row.get('run_tag',''), row.get('stage',''), row.get('artifact',''), row.get('path',''))
+            if key not in seen:
+                seen.add(key)
+                rows.append(row)
+rows.sort(key=lambda r: (r.get('genome_id',''), r.get('run_tag',''), r.get('stage',''), r.get('artifact',''), r.get('path','')))
+tmp = out.with_suffix('.tmp')
+with tmp.open('w', newline='') as handle:
+    writer = csv.DictWriter(handle, fieldnames=header, delimiter='\\t', lineterminator='\\n')
+    writer.writeheader()
+    writer.writerows(rows)
+tmp.replace(out)
+PY
+  """
+}
+
 // --------------------------------------------
 // Workflow wiring
 // --------------------------------------------
 workflow READ_QC {
   main:
+    if(cleanString(params.entry_genome_id)) {
+      requireGenomeIdInTsv(GENOMESHEET_FILE, 'genome_id', cleanString(params.entry_genome_id), 'READ_QC')
+    }
     READ_QC_RUN(GENOME_READS)
 
   emit:
@@ -3691,6 +4255,7 @@ workflow ASSEMBLY_QC_FROM_GENOME {
 
   main:
     def report_inputs = Channel.empty()
+    def racon_round_manifest_ch = Channel.empty()
     def evidence_manifest_ch = Channel.empty()
 
     ASSEMBLY_QC_RUN(genome_ch)
@@ -3721,9 +4286,11 @@ workflow ASSEMBLY_QC_FROM_GENOME {
 
 workflow ASSEMBLY_QC {
   main:
-    def genome_ch = explicitGenomeChannel('ASSEMBLY_QC')
+    def genome_ch = assemblyHandoffGenomeChannel('ASSEMBLY_QC')
     if(params.run_mapping_qc) {
-      requireGenomeIdInTsv(GENOMESHEET_FILE, 'genome_id', cleanString(params.entry_genome_id), 'ASSEMBLY_QC')
+      if(cleanString(params.entry_genome_id)) {
+        requireGenomeIdInTsv(GENOMESHEET_FILE, 'genome_id', cleanString(params.entry_genome_id), 'ASSEMBLY_QC')
+      }
     }
     ASSEMBLY_QC_FROM_GENOME(genome_ch, GENOME_READS)
 
@@ -3734,6 +4301,9 @@ workflow ASSEMBLY_QC {
 workflow ASSEMBLY {
   main:
     if(!params.run_assembly) die("ENTRY ASSEMBLY requires --run_assembly true")
+    if(cleanString(params.entry_genome_id)) {
+      requireGenomeIdInTsv(GENOMESHEET_FILE, 'genome_id', cleanString(params.entry_genome_id), 'ASSEMBLY')
+    }
 
     def report_inputs = Channel.empty()
 
@@ -3745,6 +4315,7 @@ workflow ASSEMBLY {
     ASSEMBLE_FLYE(GENOME_READS)
     def asm_ch = ASSEMBLE_FLYE.out.contigs
     def assembly_stage_ch = ASSEMBLE_FLYE.out.contigs.map { meta, asm -> tuple(meta, 'flye', asm) }
+    def assembly_output_stage_ch = ASSEMBLE_FLYE.out.contigs.map { meta, asm -> tuple(meta, 'flye', asm, false) }
     def assembly_evidence_manifest_ch = ASSEMBLE_FLYE.out.evidence_files.map { meta, files ->
       def evidenceFiles = files instanceof List ? files : [files]
       def manifest = evidenceFiles.find { it.name.endsWith('.artifacts.tsv') }
@@ -3754,6 +4325,7 @@ workflow ASSEMBLY {
     if(params.run_purge_dups) {
       PURGE_DUPS_SELF(asm_ch.join(GENOME_READS, by:0))
       assembly_stage_ch = assembly_stage_ch.mix(PURGE_DUPS_SELF.out.purged.map { meta, asm -> tuple(meta, 'purged', asm) })
+      assembly_output_stage_ch = assembly_output_stage_ch.mix(PURGE_DUPS_SELF.out.purged.map { meta, asm -> tuple(meta, 'purged', asm, false) })
       assembly_evidence_manifest_ch = assembly_evidence_manifest_ch.mix(PURGE_DUPS_SELF.out.evidence_files.map { meta, files ->
         def evidenceFiles = files instanceof List ? files : [files]
         def manifest = evidenceFiles.find { it.name.endsWith('.artifacts.tsv') }
@@ -3762,23 +4334,31 @@ workflow ASSEMBLY {
       asm_ch = PURGE_DUPS_SELF.out.purged
     }
 
-    if(params.run_polish) {
-      POLISH_RACON(asm_ch.join(GENOME_READS, by:0))
-      assembly_stage_ch = assembly_stage_ch.mix(POLISH_RACON.out.racon_asm.map { meta, asm -> tuple(meta, 'racon', asm) })
-      assembly_evidence_manifest_ch = assembly_evidence_manifest_ch.mix(POLISH_RACON.out.evidence_files.map { meta, files ->
-        def evidenceFiles = files instanceof List ? files : [files]
-        def manifest = evidenceFiles.find { it.name.endsWith('.artifacts.tsv') }
-        tuple(meta, manifest)
-      })
+    if(params.run_polish && params.polish_strategy != 'none') {
+      if(params.polish_strategy in ['racon_medaka', 'racon_only']) {
+        POLISH_RACON(asm_ch.join(GENOME_READS, by:0))
+        assembly_stage_ch = assembly_stage_ch.mix(POLISH_RACON.out.racon_asm.map { meta, asm -> tuple(meta, 'racon', asm) })
+        assembly_output_stage_ch = assembly_output_stage_ch.mix(POLISH_RACON.out.racon_asm.map { meta, asm -> tuple(meta, 'racon', asm, false) })
+        racon_round_manifest_ch = racon_round_manifest_ch.mix(POLISH_RACON.out.round_manifest_fragment)
+        assembly_evidence_manifest_ch = assembly_evidence_manifest_ch.mix(POLISH_RACON.out.evidence_files.map { meta, files ->
+          def evidenceFiles = files instanceof List ? files : [files]
+          def manifest = evidenceFiles.find { it.name.endsWith('.artifacts.tsv') }
+          tuple(meta, manifest)
+        })
+        asm_ch = POLISH_RACON.out.racon_asm
+      }
 
-      POLISH_MEDAKA(POLISH_RACON.out.racon_asm.join(GENOME_READS, by:0))
-      assembly_stage_ch = assembly_stage_ch.mix(POLISH_MEDAKA.out.polished.map { meta, asm -> tuple(meta, 'medaka', asm) })
-      assembly_evidence_manifest_ch = assembly_evidence_manifest_ch.mix(POLISH_MEDAKA.out.evidence_files.map { meta, files ->
-        def evidenceFiles = files instanceof List ? files : [files]
-        def manifest = evidenceFiles.find { it.name.endsWith('.artifacts.tsv') }
-        tuple(meta, manifest)
-      })
-      asm_ch = POLISH_MEDAKA.out.polished
+      if(params.polish_strategy in ['racon_medaka', 'medaka_only']) {
+        POLISH_MEDAKA(asm_ch.join(GENOME_READS, by:0))
+        assembly_stage_ch = assembly_stage_ch.mix(POLISH_MEDAKA.out.polished.map { meta, asm -> tuple(meta, 'medaka', asm) })
+        assembly_output_stage_ch = assembly_output_stage_ch.mix(POLISH_MEDAKA.out.polished.map { meta, asm -> tuple(meta, 'medaka', asm, false) })
+        assembly_evidence_manifest_ch = assembly_evidence_manifest_ch.mix(POLISH_MEDAKA.out.evidence_files.map { meta, files ->
+          def evidenceFiles = files instanceof List ? files : [files]
+          def manifest = evidenceFiles.find { it.name.endsWith('.artifacts.tsv') }
+          tuple(meta, manifest)
+        })
+        asm_ch = POLISH_MEDAKA.out.polished
+      }
     }
 
     if(params.run_qc) {
@@ -3812,6 +4392,7 @@ workflow ASSEMBLY {
 
     if(params.run_hifiasm_ont) {
       HIFIASM_ONT_ASSEMBLE(GENOME_READS)
+      assembly_output_stage_ch = assembly_output_stage_ch.mix(HIFIASM_ONT_ASSEMBLE.out.primary_fasta.map { meta, asm -> tuple(meta, 'hifiasm_ont_primary', asm, false) })
 
       def hifiasm_stage_ch = HIFIASM_ONT_ASSEMBLE.out.primary_fasta.map { meta, asm ->
         tuple(meta, 'hifiasm_ont_primary', asm)
@@ -3827,6 +4408,9 @@ workflow ASSEMBLY {
         report_inputs = report_inputs.mix(FINAL_READ_MAPPING_QC_HIFIASM.out.mapping_qc.map { meta, qcdir -> qcdir })
       }
     }
+
+    ASSEMBLY_OUTPUT_FRAGMENT(assembly_output_stage_ch.mix(asm_ch.map { meta, asm -> tuple(meta, 'final_assembly', asm, true) }))
+    MERGE_ASSEMBLY_OUTPUTS(ASSEMBLY_OUTPUT_FRAGMENT.out.fragment.mix(racon_round_manifest_ch).collect())
 
   emit:
     final_genome = asm_ch
@@ -3851,6 +4435,9 @@ workflow REPEAT_ANNOTATION_FROM_GENOME {
       }
     }
 
+    REPEAT_OUTPUT_FRAGMENT(REPEATMASKER_CUSTOM.out.masked_out)
+    MERGE_REPEAT_OUTPUTS(REPEAT_OUTPUT_FRAGMENT.out.fragment.collect())
+
   emit:
     masked_genome = masked_genome_ch
     report_inputs = REPEATMASKER_CUSTOM.out.masked_out.map { meta, repeatdir -> repeatdir }
@@ -3858,7 +4445,7 @@ workflow REPEAT_ANNOTATION_FROM_GENOME {
 
 workflow REPEAT_ANNOTATION {
   main:
-    def final_genome_ch = explicitGenomeChannel('REPEAT_ANNOTATION')
+    def final_genome_ch = assemblyHandoffGenomeChannel('REPEAT_ANNOTATION')
     REPEAT_ANNOTATION_FROM_GENOME(final_genome_ch)
 
   emit:
@@ -4003,6 +4590,8 @@ workflow STRUCTURAL_ANNOTATION_FROM_GENOME {
       evidence_files_ch = evidence_files_ch.mix(
         BRAKER3_RUN.out.braker_dir.map { gmeta, braker_dir -> tuple(gmeta.id, gmeta, braker_dir) }
       )
+      STRUCTURAL_OUTPUT_FRAGMENT(BRAKER3_RUN.out.braker_dir)
+      MERGE_STRUCTURAL_OUTPUTS(STRUCTURAL_OUTPUT_FRAGMENT.out.fragment.collect())
     }
 
     def bundle_ready = evidence_files_ch
@@ -4017,14 +4606,24 @@ workflow STRUCTURAL_ANNOTATION_FROM_GENOME {
 
 workflow STRUCTURAL_ANNOTATION {
   main:
-    def masked_genome_ch = explicitGenomeChannel('STRUCTURAL_ANNOTATION')
-    requireGenomeIdInTsv(ANNOTATIONSHEET_FILE, 'genome_id', cleanString(params.entry_genome_id), 'STRUCTURAL_ANNOTATION')
+    def masked_genome_ch = repeatHandoffGenomeChannel('STRUCTURAL_ANNOTATION')
+    if(cleanString(params.entry_genome_id)) {
+      requireGenomeIdInTsv(ANNOTATIONSHEET_FILE, 'genome_id', cleanString(params.entry_genome_id), 'STRUCTURAL_ANNOTATION')
+    }
     STRUCTURAL_ANNOTATION_FROM_GENOME(masked_genome_ch)
 }
 
 workflow FUNCTIONAL_ANNOTATION {
   main:
-    if(!FUNCTIONAL_ANNOTATIONSHEET_FILE.exists()) {
+    def useStructuralHandoff = cleanString(params.entry_gff3) ||
+      cleanString(params.entry_gtf) ||
+      cleanString(params.entry_protein_fasta) ||
+      cleanString(params.entry_cds_fasta) ||
+      cleanString(params.entry_genome_id) ||
+      cleanString(params.entry_run_tag) ||
+      cleanString(params.entry_annotation_stage)
+
+    if(!useStructuralHandoff && !FUNCTIONAL_ANNOTATIONSHEET_FILE.exists()) {
       die("ENTRY FUNCTIONAL_ANNOTATION functional_annotationsheet not found: ${params.functional_annotationsheet}")
     }
     if(!params.run_functional_phase1 && !params.run_functional_eggnog && !params.run_functional_phase3_summary) {
@@ -4047,11 +4646,13 @@ workflow FUNCTIONAL_ANNOTATION {
     .collect { it.trim() }
     .findAll { it }
 
-  def functional_fasta_ready_all = FUNCTIONAL_META
+  def functional_meta_ch = useStructuralHandoff ? structuralFunctionalMetaChannel('FUNCTIONAL_ANNOTATION') : FUNCTIONAL_META
+
+  def functional_fasta_ready_all = functional_meta_ch
     .filter { meta -> isUsableManifestPath(meta.protein_fasta) && isUsableManifestPath(meta.cds_fasta) }
     .map { meta -> tuple(meta, file(meta.protein_fasta), file(meta.cds_fasta)) }
 
-  def functional_fasta_ready_selected = FUNCTIONAL_META
+  def functional_fasta_ready_selected = functional_meta_ch
     .filter { meta -> isUsableManifestPath(meta.protein_fasta) && isUsableManifestPath(meta.cds_fasta) }
     .filter { meta -> functionalSpeciesInclude.isEmpty() || functionalSpeciesInclude.contains(meta.species) || functionalSpeciesInclude.contains(meta.assembly_name) }
     .map { meta -> tuple(meta, file(meta.protein_fasta), file(meta.cds_fasta)) }
@@ -4061,7 +4662,7 @@ workflow FUNCTIONAL_ANNOTATION {
     .collect { it.trim() }
     .findAll { it }
 
-  def functional_phase3_ready_selected = FUNCTIONAL_META
+  def functional_phase3_ready_selected = functional_meta_ch
     .filter { meta ->
       def include = functionalPhase3SpeciesInclude.isEmpty() ? functionalSpeciesInclude : functionalPhase3SpeciesInclude
       include.isEmpty() || include.contains(meta.species) || include.contains(meta.assembly_name)
@@ -4179,7 +4780,7 @@ workflow {
 // sbatch Run_nf_gen-annot.sh
 // sbatch --export=ALL,ENTRY=READ_QC Run_nf_gen-annot.sh
 // sbatch --export=ALL,ENTRY=ASSEMBLY Run_nf_gen-annot.sh
-// sbatch --export=ALL,ENTRY=ASSEMBLY_QC,ENTRY_GENOME_ID=zc_ont_v1,ENTRY_GENOME_FASTA=/path/to/zces-2.0_consensus.fasta Run_nf_gen-annot.sh
-// sbatch --export=ALL,ENTRY=REPEAT_ANNOTATION,ENTRY_GENOME_ID=zc_ont_v1,ENTRY_GENOME_FASTA=/path/to/zces-2.0_consensus.fasta Run_nf_gen-annot.sh
-// sbatch --export=ALL,ENTRY=STRUCTURAL_ANNOTATION,ENTRY_GENOME_ID=zc_ont_v1,ENTRY_GENOME_FASTA=/path/to/zc_ont_v1.softmasked.fa Run_nf_gen-annot.sh
+// sbatch --export=ALL,ENTRY=ASSEMBLY_QC,ENTRY_GENOME_ID=<genome_id>,ENTRY_GENOME_FASTA=/path/to/final_assembly.fasta Run_nf_gen-annot.sh
+// sbatch --export=ALL,ENTRY=REPEAT_ANNOTATION,ENTRY_GENOME_ID=<genome_id>,ENTRY_GENOME_FASTA=/path/to/final_assembly.fasta Run_nf_gen-annot.sh
+// sbatch --export=ALL,ENTRY=STRUCTURAL_ANNOTATION,ENTRY_GENOME_ID=<genome_id>,ENTRY_GENOME_FASTA=/path/to/final_softmasked.fa Run_nf_gen-annot.sh
 // sbatch --export=ALL,ENTRY=FUNCTIONAL_ANNOTATION,RUN_FUNCTIONAL_PHASE1=true Run_nf_gen-annot.sh

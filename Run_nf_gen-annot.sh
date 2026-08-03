@@ -96,9 +96,23 @@ ENTRY_GENOME_ID="${ENTRY_GENOME_ID:-}"
 ENTRY_SPECIES="${ENTRY_SPECIES:-}"
 ENTRY_GENOME_SIZE="${ENTRY_GENOME_SIZE:-}"
 ENTRY_SEX="${ENTRY_SEX:-}"
+ENTRY_RUN_TAG="${ENTRY_RUN_TAG:-}"
+ENTRY_ASSEMBLY_STAGE="${ENTRY_ASSEMBLY_STAGE:-}"
+ENTRY_REPEAT_STAGE="${ENTRY_REPEAT_STAGE:-}"
+ENTRY_ANNOTATION_STAGE="${ENTRY_ANNOTATION_STAGE:-}"
+ENTRY_ASSEMBLY_MANIFEST="${ENTRY_ASSEMBLY_MANIFEST:-}"
+ENTRY_REPEAT_MANIFEST="${ENTRY_REPEAT_MANIFEST:-}"
+ENTRY_STRUCTURAL_MANIFEST="${ENTRY_STRUCTURAL_MANIFEST:-}"
+ENTRY_GFF3="${ENTRY_GFF3:-}"
+ENTRY_GTF="${ENTRY_GTF:-}"
+ENTRY_PROTEIN_FASTA="${ENTRY_PROTEIN_FASTA:-}"
+ENTRY_CDS_FASTA="${ENTRY_CDS_FASTA:-}"
 
 BUSCO_LINEAGE="${BUSCO_LINEAGE:-}"
+POLISH_STRATEGY="${POLISH_STRATEGY:-}"
+RACON_ROUNDS="${RACON_ROUNDS:-}"
 MEDAKA_MODEL="${MEDAKA_MODEL:-}"
+MEDAKA_IMG="${MEDAKA_IMG:-}"
 ANNOTATION_MODE="${ANNOTATION_MODE:-}"
 PROTEIN_DB_FAA="${PROTEIN_DB_FAA:-}"
 MINIPROT_BIN="${MINIPROT_BIN:-}"
@@ -148,7 +162,7 @@ case "$MODE" in
     RUN_REPEAT="${RUN_REPEAT:-false}"
     RUN_ANNOTATION="${RUN_ANNOTATION:-false}"
     ;;
-  zerene_build_only)
+  genome_build_only|zerene_build_only)
     RUN_ANNOTATION="${RUN_ANNOTATION:-false}"
     ;;
   annotation_prep)
@@ -200,7 +214,7 @@ case "$MODE" in
     # Functional annotation Phase 2 EggNOG test.
     # This mode intentionally disables genome-build branches and runs only the
     # functional manifest/FASTA smoke test plus EggNOG on selected manifest species.
-    # Default scope is Zerene-only through functional_species_include.
+    # Scope is controlled by FUNCTIONAL_SPECIES_INCLUDE or the functional manifest.
     RUN_READ_QC="${RUN_READ_QC:-false}"
     RUN_ASSEMBLY="${RUN_ASSEMBLY:-false}"
     RUN_PURGE_DUPS="${RUN_PURGE_DUPS:-false}"
@@ -221,7 +235,7 @@ case "$MODE" in
     RUN_FUNCTIONAL_PHASE1="${RUN_FUNCTIONAL_PHASE1:-true}"
     RUN_FUNCTIONAL_EGGNOG="${RUN_FUNCTIONAL_EGGNOG:-true}"
     RUN_FUNCTIONAL_PHASE2_SUMMARY="${RUN_FUNCTIONAL_PHASE2_SUMMARY:-true}"
-    FUNCTIONAL_SPECIES_INCLUDE="${FUNCTIONAL_SPECIES_INCLUDE:-zerene_cesonia}"
+    FUNCTIONAL_SPECIES_INCLUDE="${FUNCTIONAL_SPECIES_INCLUDE:-}"
     ;;
   functional_phase3_summary)
     # Functional annotation Phase 3 final reporting layer.
@@ -248,11 +262,11 @@ case "$MODE" in
     RUN_FUNCTIONAL_EGGNOG="${RUN_FUNCTIONAL_EGGNOG:-false}"
     RUN_FUNCTIONAL_PHASE2_SUMMARY="${RUN_FUNCTIONAL_PHASE2_SUMMARY:-false}"
     RUN_FUNCTIONAL_PHASE3_SUMMARY="${RUN_FUNCTIONAL_PHASE3_SUMMARY:-true}"
-    FUNCTIONAL_SPECIES_INCLUDE="${FUNCTIONAL_SPECIES_INCLUDE:-zerene_cesonia}"
-    FUNCTIONAL_PHASE3_SPECIES="${FUNCTIONAL_PHASE3_SPECIES:-zerene_cesonia}"
+    FUNCTIONAL_SPECIES_INCLUDE="${FUNCTIONAL_SPECIES_INCLUDE:-}"
+    FUNCTIONAL_PHASE3_SPECIES="${FUNCTIONAL_PHASE3_SPECIES:-}"
     ;;
   *)
-    echo "ERROR: MODE must be one of: full | assembly_only | build_no_repeat | zerene_build_only | annotation_prep | annotation_braker | functional_phase1 | functional_phase2_eggnog | functional_phase3_summary" >&2
+    echo "ERROR: MODE must be one of: full | assembly_only | build_no_repeat | genome_build_only | annotation_prep | annotation_braker | functional_phase1 | functional_phase2_eggnog | functional_phase3_summary" >&2
     exit 2
     ;;
 esac
@@ -370,9 +384,24 @@ fi
 [[ -n "$ENTRY_SPECIES"      ]] && NF_CMD+=( --entry_species "$ENTRY_SPECIES" )
 [[ -n "$ENTRY_GENOME_SIZE"  ]] && NF_CMD+=( --entry_genome_size "$ENTRY_GENOME_SIZE" )
 [[ -n "$ENTRY_SEX"          ]] && NF_CMD+=( --entry_sex "$ENTRY_SEX" )
+[[ -n "$ENTRY_RUN_TAG"      ]] && NF_CMD+=( --entry_run_tag "$ENTRY_RUN_TAG" )
+[[ -n "$ENTRY_ASSEMBLY_STAGE" ]] && NF_CMD+=( --entry_assembly_stage "$ENTRY_ASSEMBLY_STAGE" )
+[[ -n "$ENTRY_REPEAT_STAGE" ]] && NF_CMD+=( --entry_repeat_stage "$ENTRY_REPEAT_STAGE" )
+[[ -n "$ENTRY_ANNOTATION_STAGE" ]] && NF_CMD+=( --entry_annotation_stage "$ENTRY_ANNOTATION_STAGE" )
+[[ -n "$ENTRY_ASSEMBLY_MANIFEST" ]] && NF_CMD+=( --entry_assembly_manifest "$ENTRY_ASSEMBLY_MANIFEST" )
+[[ -n "$ENTRY_REPEAT_MANIFEST" ]] && NF_CMD+=( --entry_repeat_manifest "$ENTRY_REPEAT_MANIFEST" )
+[[ -n "$ENTRY_STRUCTURAL_MANIFEST" ]] && NF_CMD+=( --entry_structural_manifest "$ENTRY_STRUCTURAL_MANIFEST" )
+[[ -n "$ENTRY_GFF3"         ]] && NF_CMD+=( --entry_gff3 "$ENTRY_GFF3" )
+[[ -n "$ENTRY_GTF"          ]] && NF_CMD+=( --entry_gtf "$ENTRY_GTF" )
+[[ -n "$ENTRY_PROTEIN_FASTA" ]] && NF_CMD+=( --entry_protein_fasta "$ENTRY_PROTEIN_FASTA" )
+[[ -n "$ENTRY_CDS_FASTA"    ]] && NF_CMD+=( --entry_cds_fasta "$ENTRY_CDS_FASTA" )
+NF_CMD+=( --run_tag "$RUN_TAG" )
 
 [[ -n "$BUSCO_LINEAGE"        ]] && NF_CMD+=( --busco_lineage "$BUSCO_LINEAGE" )
+[[ -n "$POLISH_STRATEGY"      ]] && NF_CMD+=( --polish_strategy "$POLISH_STRATEGY" )
+[[ -n "$RACON_ROUNDS"         ]] && NF_CMD+=( --racon_rounds "$RACON_ROUNDS" )
 [[ -n "$MEDAKA_MODEL"         ]] && NF_CMD+=( --medaka_model "$MEDAKA_MODEL" )
+[[ -n "$MEDAKA_IMG"           ]] && NF_CMD+=( --medaka_img "$MEDAKA_IMG" )
 [[ -n "$ANNOTATION_MODE"      ]] && NF_CMD+=( --annotation_mode "$ANNOTATION_MODE" )
 [[ -n "$PROTEIN_DB_FAA"       ]] && NF_CMD+=( --protein_db_faa "$PROTEIN_DB_FAA" )
 [[ -n "$MINIPROT_BIN"         ]] && NF_CMD+=( --miniprot_bin "$MINIPROT_BIN" )
@@ -430,12 +459,27 @@ echo "ENTRY_GENOME_ID=${ENTRY_GENOME_ID:-<not set>}"
 echo "ENTRY_SPECIES=${ENTRY_SPECIES:-<not set>}"
 echo "ENTRY_GENOME_SIZE=${ENTRY_GENOME_SIZE:-<not set>}"
 echo "ENTRY_SEX=${ENTRY_SEX:-<not set>}"
+echo "ENTRY_RUN_TAG=${ENTRY_RUN_TAG:-<not set>}"
+echo "ENTRY_ASSEMBLY_STAGE=${ENTRY_ASSEMBLY_STAGE:-<not set>}"
+echo "ENTRY_REPEAT_STAGE=${ENTRY_REPEAT_STAGE:-<not set>}"
+echo "ENTRY_ANNOTATION_STAGE=${ENTRY_ANNOTATION_STAGE:-<not set>}"
+echo "ENTRY_ASSEMBLY_MANIFEST=${ENTRY_ASSEMBLY_MANIFEST:-<config default>}"
+echo "ENTRY_REPEAT_MANIFEST=${ENTRY_REPEAT_MANIFEST:-<config default>}"
+echo "ENTRY_STRUCTURAL_MANIFEST=${ENTRY_STRUCTURAL_MANIFEST:-<config default>}"
+echo "ENTRY_GFF3=${ENTRY_GFF3:-<not set>}"
+echo "ENTRY_GTF=${ENTRY_GTF:-<not set>}"
+echo "ENTRY_PROTEIN_FASTA=${ENTRY_PROTEIN_FASTA:-<not set>}"
+echo "ENTRY_CDS_FASTA=${ENTRY_CDS_FASTA:-<not set>}"
 echo "NXF_HOME=$NXF_HOME"
 echo "NXF_WORK=$NXF_WORK"
 echo "NXF_TEMP=$NXF_TEMP"
 echo "TMPDIR=$TMPDIR"
 echo "PWD=$(pwd)"
 echo "NF_BIN=$NF_BIN"
+echo "POLISH_STRATEGY=${POLISH_STRATEGY:-<config default>}"
+echo "RACON_ROUNDS=${RACON_ROUNDS:-<config default>}"
+echo "MEDAKA_MODEL=${MEDAKA_MODEL:-<config default>}"
+echo "MEDAKA_IMG=${MEDAKA_IMG:-<config default>}"
 echo "RUN_ANNOTATION=${RUN_ANNOTATION:-<config default>}"
 echo "RUN_FUNCTIONAL_ANNOTATION=${RUN_FUNCTIONAL_ANNOTATION:-<config default>}"
 echo "RUN_FUNCTIONAL_PHASE1=${RUN_FUNCTIONAL_PHASE1:-<config default>}"
@@ -507,23 +551,23 @@ exec "${NF_CMD[@]}"
 #   FUNCTIONAL_ANNOTATIONSHEET=/scratch/vzf0010/gen_annot/manifests/functional_annotation.tsv \
 #   Run_nf_gen-annot.sh
 #
-# Functional annotation Phase 2 EggNOG, Zerene-only by default:
+# Functional annotation Phase 2 EggNOG for selected manifest species:
 # sbatch --export=ALL,MODE=functional_phase2_eggnog,\
 #   MAIN_NF=main.functional_phase2.nf,CONFIG=nextflow.functional_phase2.config,\
-#   FUNCTIONAL_SPECIES_INCLUDE=zerene_cesonia \
+#   FUNCTIONAL_SPECIES_INCLUDE=<species_or_assembly_name> \
 #   Run_nf_gen-annot.sh
 #
-# Optional dsx-only EggNOG smoke test, much faster than whole-proteome EggNOG:
+# Optional subset-only EggNOG smoke test, much faster than whole-proteome EggNOG:
 # sbatch --export=ALL,MODE=functional_phase2_eggnog,\
 #   MAIN_NF=main.functional_phase2.nf,CONFIG=nextflow.functional_phase2.config,\
-#   FUNCTIONAL_SPECIES_INCLUDE=zerene_cesonia,\
-#   FUNCTIONAL_EGGNOG_SUBSET_IDS=Zces_curated_dsxA.t1,Zces_curated_dsxB.t1 \
+#   FUNCTIONAL_SPECIES_INCLUDE=<species_or_assembly_name>,\
+#   FUNCTIONAL_EGGNOG_SUBSET_IDS=<protein_id_1>,<protein_id_2> \
 #   Run_nf_gen-annot.sh
 #
 # Functional annotation Phase 3 final reporting only. This consumes existing
 # Phase 1/2 outputs and does not rerun EggNOG or genome-build branches:
 # sbatch --export=ALL,MODE=functional_phase3_summary,\
-#   FUNCTIONAL_SPECIES_INCLUDE=zerene_cesonia,FUNCTIONAL_PHASE3_SPECIES=zerene_cesonia \
+#   FUNCTIONAL_SPECIES_INCLUDE=<species_or_assembly_name>,FUNCTIONAL_PHASE3_SPECIES=<species_or_assembly_name> \
 #   Run_nf_gen-annot.sh
 #
 # Turn on BRAKER only after the braker.pl smoke test passes:
