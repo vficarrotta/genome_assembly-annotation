@@ -34,6 +34,7 @@ params.run_polish         = params.run_polish         == null ? true  : params.r
 params.run_qc             = params.run_qc             == null ? true  : params.run_qc
 params.run_assembly_stage_qc = params.run_assembly_stage_qc == null ? true  : params.run_assembly_stage_qc
 params.run_mapping_qc     = params.run_mapping_qc     == null ? true  : params.run_mapping_qc
+params.retain_assembly_evidence = params.retain_assembly_evidence == null ? true : params.retain_assembly_evidence
 params.run_repeat         = params.run_repeat         == null ? true  : params.run_repeat
 params.run_annotation     = params.run_annotation     == null ? false : params.run_annotation
 params.run_isoseq_evidence = params.run_isoseq_evidence == null ? true  : params.run_isoseq_evidence
@@ -94,6 +95,11 @@ params.functional_phase3_dsx_audit = params.functional_phase3_dsx_audit ?: "${pa
 params.functional_phase3_phase2_summary = params.functional_phase3_phase2_summary ?: "${params.outdir}/80_functional_annotation/92_phase2_summary/functional_phase2_summary.tsv"
 params.functional_phase3_phase1_summary = params.functional_phase3_phase1_summary ?: "${params.outdir}/80_functional_annotation/90_phase1_summary/functional_phase1_summary.tsv"
 params.functional_phase3_require_existing = params.functional_phase3_require_existing == null ? true : params.functional_phase3_require_existing
+params.entry_genome_fasta = params.entry_genome_fasta ?: ""
+params.entry_genome_id    = params.entry_genome_id    ?: ""
+params.entry_species      = params.entry_species      ?: "entry_species"
+params.entry_genome_size  = params.entry_genome_size  ?: ""
+params.entry_sex          = params.entry_sex          ?: "unknown"
 
 // --------------------------------------------
 // Helpers
@@ -143,6 +149,42 @@ def isUsableManifestPath(v) {
   def s = cleanString(v)
   if(!s) return false
   return !(s.toLowerCase() in ['na','nan','none','null']) && s != '.'
+}
+
+def explicitGenomeChannel(entryName) {
+  def fastaPath = cleanString(params.entry_genome_fasta)
+  if(!fastaPath) die("ENTRY ${entryName} requires --entry_genome_fasta pointing to an existing genome FASTA")
+
+  def genomeFa = file(fastaPath)
+  if(!genomeFa.exists()) die("ENTRY ${entryName} entry_genome_fasta not found: ${fastaPath}")
+
+  def genomeId = cleanString(params.entry_genome_id)
+  if(!genomeId) die("ENTRY ${entryName} requires --entry_genome_id for output names and manifest joins")
+
+  def meta = [
+    id          : genomeId,
+    species     : cleanString(params.entry_species) ?: 'entry_species',
+    genome_size : cleanString(params.entry_genome_size),
+    sex         : cleanString(params.entry_sex) ?: 'unknown',
+    ref_fasta   : fastaPath,
+    notes       : "Explicit genome FASTA supplied to ENTRY ${entryName}"
+  ]
+
+  return Channel.of(tuple(meta, genomeFa))
+}
+
+def requireGenomeIdInTsv(pathObj, idColumn, genomeId, entryName) {
+  if(!pathObj.exists()) die("ENTRY ${entryName} required manifest not found: ${pathObj}")
+  def lines = pathObj.readLines()
+  if(lines.isEmpty()) die("ENTRY ${entryName} required manifest is empty: ${pathObj}")
+  def header = lines[0].split('\t', -1).collect { it.trim() }
+  def idx = header.indexOf(idColumn)
+  if(idx < 0) die("ENTRY ${entryName} required manifest ${pathObj} is missing column ${idColumn}")
+  def found = lines.drop(1).any { line ->
+    def fields = line.split('\t', -1)
+    fields.size() > idx && fields[idx].trim() == genomeId
+  }
+  if(!found) die("ENTRY ${entryName} could not find ${idColumn}=${genomeId} in ${pathObj}")
 }
 
 // --------------------------------------------
@@ -308,7 +350,7 @@ if( params.run_functional_annotation && params.run_functional_phase3_summary && 
 // Processes
 // --------------------------------------------
 
-process READ_QC {
+process READ_QC_RUN {
   tag { meta.id }
   label 'qc'
   publishDir { "${params.outdir}/${meta.id}/01_read_qc" }, mode: params.publishMode, overwrite: true
@@ -454,12 +496,19 @@ process ASSEMBLE_FLYE {
   tag { meta.id }
   label 'assemble'
   publishDir { "${params.outdir}/${meta.id}/02_assembly_flye" }, mode: params.publishMode, overwrite: true
+  publishDir { "${params.outdir}/${meta.id}/assembly_stages/01_flye" },
+    mode: params.publishMode,
+    overwrite: true,
+    enabled: params.retain_assembly_evidence,
+    pattern: "assembly_evidence/*",
+    saveAs: { filename -> filename.replaceFirst(/^assembly_evidence\//, '') }
 
   input:
     tuple val(meta), path(ont_reads)
 
   output:
     tuple val(meta), path("flye/assembly.fasta"), emit: contigs
+    tuple val(meta), path("assembly_evidence/*"), emit: evidence_files
 
   script:
   def gsize = meta.genome_size ? meta.genome_size : (params.flye_genome_size ?: "")
@@ -484,14 +533,67 @@ process ASSEMBLE_FLYE {
   mkdir -p flye
 
   echo "ont_reads = ${ont_reads}"
+  cat > flye/command.sh <<'EOF'
+"\$FLYE_BIN" \\
+  --nano-hq ${ont_reads.join(' ')} \\
+  ${gopt} \\
+  --threads ${task.cpus} \\
+  --out-dir flye
+EOF
 
-  "\$FLYE_BIN" \\
+"\$FLYE_BIN" \\
     --nano-hq ${ont_reads.join(' ')} \\
     ${gopt} \\
     --threads ${task.cpus} \\
     --out-dir flye
 
   test -s flye/assembly.fasta
+
+  mkdir -p assembly_evidence
+  cp flye/assembly.fasta assembly_evidence/
+  cp flye/command.sh assembly_evidence/
+  for f in flye/flye.log flye/assembly_info.txt flye/assembly_graph.gfa flye/assembly_graph.gv; do
+    [[ -e "\$f" ]] && cp "\$f" assembly_evidence/
+  done
+  {
+    printf 'tool\tpath\tversion\\n'
+    printf 'flye\t%s\t' "\$FLYE_BIN"
+    "\$FLYE_BIN" --version 2>&1 | head -n 1 || true
+    printf 'minimap2\t%s\t' "\$(command -v minimap2 || true)"
+    minimap2 --version 2>&1 | head -n 1 || true
+    printf 'samtools\t%s\t' "\$(command -v samtools || true)"
+    samtools --version 2>&1 | head -n 1 || true
+  } > assembly_evidence/tool_versions.tsv
+  python3 - <<'PY' > assembly_evidence/${meta.id}.01_flye.artifacts.tsv
+from pathlib import Path
+import hashlib
+
+root = Path("assembly_evidence")
+stage = "01_flye"
+tool = "Flye"
+version = "UNKNOWN"
+tv = root / "tool_versions.tsv"
+if tv.exists():
+    for line in tv.read_text().splitlines()[1:]:
+        fields = line.split("\t")
+        if fields and fields[0] == "flye" and len(fields) >= 3 and fields[2].strip():
+            version = fields[2].strip()
+            break
+
+def sha256(path):
+    h = hashlib.sha256()
+    with path.open("rb") as fh:
+        for chunk in iter(lambda: fh.read(1024 * 1024), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+print("stage\tartifact\trelative_path\tsize\tSHA256\ttool\ttool_version")
+for path in sorted(root.rglob("*")):
+    if not path.is_file() or path.name.endswith(".artifacts.tsv"):
+        continue
+    rel = path.relative_to(root).as_posix()
+    print(f"{stage}\t{rel}\t{stage}/{rel}\t{path.stat().st_size}\t{sha256(path)}\t{tool}\t{version}")
+PY
   """
 }
 
@@ -542,12 +644,19 @@ process PURGE_DUPS_SELF {
   tag { meta.id }
   label 'purge'
   publishDir { "${params.outdir}/${meta.id}/03_purge_dups" }, mode: params.publishMode, overwrite: true
+  publishDir { "${params.outdir}/${meta.id}/assembly_stages/02_purge_dups" },
+    mode: params.publishMode,
+    overwrite: true,
+    enabled: params.retain_assembly_evidence,
+    pattern: "assembly_evidence/*",
+    saveAs: { filename -> filename.replaceFirst(/^assembly_evidence\//, '') }
 
   input:
     tuple val(meta), path(contigs), path(ont_reads)
 
   output:
     tuple val(meta), path("purged/purged.fa"), emit: purged
+    tuple val(meta), path("assembly_evidence/*"), emit: evidence_files
 
   script:
   """
@@ -559,7 +668,7 @@ process PURGE_DUPS_SELF {
   type module || true
   module list || true
   which minimap2 || true
-  echo "$PATH"
+  echo "\$PATH"
   which pbcstat || true
   which calcuts || true
   which split_fa || true
@@ -574,7 +683,14 @@ process PURGE_DUPS_SELF {
 
   minimap2 -x map-ont -t ${task.cpus} purged/contigs.fa ${ont_reads.join(' ')} | gzip -c > purged/reads_vs_contigs.paf.gz
   pbcstat purged/reads_vs_contigs.paf.gz
-  calcuts PB.stat > purged/cutoffs 2> purged/calcuts.stderr || true
+  if ! calcuts PB.stat > purged/cutoffs 2> purged/calcuts.stderr; then
+    echo "ERROR: purge_dups cutoff generation failed; see purged/calcuts.stderr" >&2
+    exit 1
+  fi
+  if [[ ! -s purged/cutoffs ]]; then
+    echo "ERROR: purge_dups cutoff generation produced an empty purged/cutoffs file" >&2
+    exit 1
+  fi
 
   split_fa purged/contigs.fa > purged/contigs.split.fa
   minimap2 -x asm5 -DP -t ${task.cpus} purged/contigs.split.fa purged/contigs.split.fa | gzip -c > purged/self.paf.gz
@@ -584,6 +700,61 @@ process PURGE_DUPS_SELF {
   test -s purged.fa
   mv purged.fa purged/purged.fa
   [ -s hap.fa ] && mv hap.fa purged/hap.fa || true
+
+  mkdir -p assembly_evidence
+  cat > assembly_evidence/command.sh <<'EOF'
+minimap2 -x map-ont -t ${task.cpus} purged/contigs.fa ${ont_reads.join(' ')} | gzip -c > purged/reads_vs_contigs.paf.gz
+pbcstat purged/reads_vs_contigs.paf.gz
+calcuts PB.stat > purged/cutoffs 2> purged/calcuts.stderr
+split_fa purged/contigs.fa > purged/contigs.split.fa
+minimap2 -x asm5 -DP -t ${task.cpus} purged/contigs.split.fa purged/contigs.split.fa | gzip -c > purged/self.paf.gz
+purge_dups -2 -T purged/cutoffs -c PB.base.cov purged/self.paf.gz > purged/dups.bed
+get_seqs -e purged/dups.bed purged/contigs.fa
+EOF
+  for f in PB.stat PB.base.cov purged/cutoffs purged/calcuts.stderr purged/dups.bed purged/purged.fa purged/hap.fa; do
+    [[ -e "\$f" ]] && cp "\$f" assembly_evidence/
+  done
+  {
+    printf 'tool\tpath\tversion\\n'
+    for tool in minimap2 pbcstat calcuts split_fa purge_dups get_seqs; do
+      tool_path="\$(command -v "\$tool" || true)"
+      tool_version="UNKNOWN"
+      if [[ "\$tool" == "minimap2" && -n "\$tool_path" ]]; then
+        tool_version="\$(minimap2 --version 2>&1 | head -n 1 || true)"
+      fi
+      printf '%s\t%s\t%s\\n' "\$tool" "\$tool_path" "\$tool_version"
+    done
+  } > assembly_evidence/tool_versions.tsv
+  python3 - <<'PY' > assembly_evidence/${meta.id}.02_purge_dups.artifacts.tsv
+from pathlib import Path
+import hashlib
+
+root = Path("assembly_evidence")
+stage = "02_purge_dups"
+tool = "purge_dups"
+version = "UNKNOWN"
+tv = root / "tool_versions.tsv"
+if tv.exists():
+    for line in tv.read_text().splitlines()[1:]:
+        fields = line.split("\t")
+        if fields and fields[0] == "purge_dups" and len(fields) >= 3 and fields[2].strip():
+            version = fields[2].strip()
+            break
+
+def sha256(path):
+    h = hashlib.sha256()
+    with path.open("rb") as fh:
+        for chunk in iter(lambda: fh.read(1024 * 1024), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+print("stage\tartifact\trelative_path\tsize\tSHA256\ttool\ttool_version")
+for path in sorted(root.rglob("*")):
+    if not path.is_file() or path.name.endswith(".artifacts.tsv"):
+        continue
+    rel = path.relative_to(root).as_posix()
+    print(f"{stage}\t{rel}\t{stage}/{rel}\t{path.stat().st_size}\t{sha256(path)}\t{tool}\t{version}")
+PY
   """
 }
 
@@ -591,12 +762,19 @@ process POLISH_RACON {
   tag { meta.id }
   label 'polish'
   publishDir { "${params.outdir}/${meta.id}/04_polish_racon" }, mode: params.publishMode, overwrite: true
+  publishDir { "${params.outdir}/${meta.id}/assembly_stages/03_racon" },
+    mode: params.publishMode,
+    overwrite: true,
+    enabled: params.retain_assembly_evidence,
+    pattern: "assembly_evidence/*",
+    saveAs: { filename -> filename.replaceFirst(/^assembly_evidence\//, '') }
 
   input:
     tuple val(meta), path(asm), path(ont_reads)
 
   output:
     tuple val(meta), path("racon/racon.fasta"), emit: racon_asm
+    tuple val(meta), path("assembly_evidence/*"), emit: evidence_files
 
   script:
   """
@@ -611,16 +789,65 @@ process POLISH_RACON {
   echo "asm: ${asm}"
   echo "ont_reads: ${ont_reads}"
   echo "=========================="
+  cat > racon/command.sh <<'EOF'
+zcat ${ont_reads.join(' ')} | gzip -c > racon/reads.fastq.gz
+minimap2 -x map-ont -t ${task.cpus} racon/input.fasta racon/reads.fastq.gz > racon/reads.paf
+racon -t ${task.cpus} racon/reads.fastq.gz racon/reads.paf racon/input.fasta > racon/racon.fasta
+EOF
 
   zcat ${ont_reads.join(' ')} | gzip -c > racon/reads.fastq.gz
 
   test -s racon/reads.fastq.gz
 
-  minimap2 -x map-ont -t ${task.cpus} racon/input.fasta racon/reads.fastq.gz > racon/reads.paf
+  minimap2 -x map-ont -t ${task.cpus} racon/input.fasta racon/reads.fastq.gz > racon/reads.paf 2> racon/minimap2.stderr
   test -s racon/reads.paf
 
-  racon -t ${task.cpus} racon/reads.fastq.gz racon/reads.paf racon/input.fasta > racon/racon.fasta
+  racon -t ${task.cpus} racon/reads.fastq.gz racon/reads.paf racon/input.fasta > racon/racon.fasta 2> racon/racon.stderr
   test -s racon/racon.fasta
+
+  mkdir -p assembly_evidence
+  cp racon/racon.fasta assembly_evidence/
+  cp racon/command.sh assembly_evidence/
+  for f in racon/minimap2.stderr racon/racon.stderr; do
+    [[ -e "\$f" ]] && cp "\$f" assembly_evidence/
+  done
+  {
+    printf 'tool\tpath\tversion\\n'
+    printf 'racon\t%s\t' "\$(command -v racon || true)"
+    racon --version 2>&1 | head -n 1 || true
+    printf 'minimap2\t%s\t' "\$(command -v minimap2 || true)"
+    minimap2 --version 2>&1 | head -n 1 || true
+  } > assembly_evidence/tool_versions.tsv
+  python3 - <<'PY' > assembly_evidence/${meta.id}.03_racon.artifacts.tsv
+from pathlib import Path
+import hashlib
+
+root = Path("assembly_evidence")
+stage = "03_racon"
+tool = "Racon"
+version = "UNKNOWN"
+tv = root / "tool_versions.tsv"
+if tv.exists():
+    for line in tv.read_text().splitlines()[1:]:
+        fields = line.split("\t")
+        if fields and fields[0] == "racon" and len(fields) >= 3 and fields[2].strip():
+            version = fields[2].strip()
+            break
+
+def sha256(path):
+    h = hashlib.sha256()
+    with path.open("rb") as fh:
+        for chunk in iter(lambda: fh.read(1024 * 1024), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+print("stage\tartifact\trelative_path\tsize\tSHA256\ttool\ttool_version")
+for path in sorted(root.rglob("*")):
+    if not path.is_file() or path.name.endswith(".artifacts.tsv"):
+        continue
+    rel = path.relative_to(root).as_posix()
+    print(f"{stage}\t{rel}\t{stage}/{rel}\t{path.stat().st_size}\t{sha256(path)}\t{tool}\t{version}")
+PY
   """
 }
 
@@ -628,12 +855,19 @@ process POLISH_MEDAKA {
   tag { meta.id }
   label 'polish'
   publishDir { "${params.outdir}/${meta.id}/05_polish_medaka" }, mode: params.publishMode, overwrite: true
+  publishDir { "${params.outdir}/${meta.id}/assembly_stages/04_medaka" },
+    mode: params.publishMode,
+    overwrite: true,
+    enabled: params.retain_assembly_evidence,
+    pattern: "assembly_evidence/*",
+    saveAs: { filename -> filename.replaceFirst(/^assembly_evidence\//, '') }
 
   input:
     tuple val(meta), path(asm), path(ont_reads)
 
   output:
     tuple val(meta), path("medaka/consensus.fasta"), emit: polished
+    tuple val(meta), path("assembly_evidence/*"), emit: evidence_files
 
   script:
   def modelOpt = params.medaka_model ? "-m ${params.medaka_model}" : ""
@@ -647,6 +881,17 @@ process POLISH_MEDAKA {
 
   zcat ${ont_reads.join(' ')} | gzip -c > medaka/reads.fastq.gz
   test -s medaka/reads.fastq.gz
+  cat > medaka/command.sh <<'EOF'
+singularity exec \\
+  -B /home -B /scratch -B /mmfs1 -B /tmp \\
+  ${medakaSif} \\
+  medaka_consensus \\
+    -i medaka/reads.fastq.gz \\
+    -d medaka/input.fasta \\
+    -o medaka \\
+    -t ${task.cpus} \\
+    ${modelOpt}
+EOF
 
   singularity exec \
     -B /home -B /scratch -B /mmfs1 -B /tmp \
@@ -659,19 +904,70 @@ process POLISH_MEDAKA {
       ${modelOpt}
 
   test -s medaka/consensus.fasta
+
+  mkdir -p assembly_evidence
+  cp medaka/consensus.fasta assembly_evidence/
+  cp medaka/command.sh assembly_evidence/
+  for f in medaka/*.log medaka/*.txt medaka/*.stderr medaka/*.out; do
+    [[ -e "\$f" ]] && cp "\$f" assembly_evidence/
+  done
+  {
+    printf 'tool\tpath\tversion\\n'
+    printf 'medaka\t%s\t' "${medakaSif}"
+    singularity exec -B /home -B /scratch -B /mmfs1 -B /tmp ${medakaSif} medaka --version 2>&1 | head -n 1 || true
+    printf 'singularity\t%s\t' "\$(command -v singularity || true)"
+    singularity --version 2>&1 | head -n 1 || true
+  } > assembly_evidence/tool_versions.tsv
+  python3 - <<'PY' > assembly_evidence/${meta.id}.04_medaka.artifacts.tsv
+from pathlib import Path
+import hashlib
+
+root = Path("assembly_evidence")
+stage = "04_medaka"
+tool = "Medaka"
+version = "UNKNOWN"
+tv = root / "tool_versions.tsv"
+if tv.exists():
+    for line in tv.read_text().splitlines()[1:]:
+        fields = line.split("\t")
+        if fields and fields[0] == "medaka" and len(fields) >= 3 and fields[2].strip():
+            version = fields[2].strip()
+            break
+
+def sha256(path):
+    h = hashlib.sha256()
+    with path.open("rb") as fh:
+        for chunk in iter(lambda: fh.read(1024 * 1024), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+print("stage\tartifact\trelative_path\tsize\tSHA256\ttool\ttool_version")
+for path in sorted(root.rglob("*")):
+    if not path.is_file() or path.name.endswith(".artifacts.tsv"):
+        continue
+    rel = path.relative_to(root).as_posix()
+    print(f"{stage}\t{rel}\t{stage}/{rel}\t{path.stat().st_size}\t{sha256(path)}\t{tool}\t{version}")
+PY
   """
 }
 
-process ASSEMBLY_QC {
+process ASSEMBLY_QC_RUN {
   tag { meta.id }
   label 'qc'
   publishDir { "${params.outdir}/${meta.id}/06_assembly_qc" }, mode: params.publishMode, overwrite: true
+  publishDir { "${params.outdir}/${meta.id}/assembly_stages/05_assembly_qc" },
+    mode: params.publishMode,
+    overwrite: true,
+    enabled: params.retain_assembly_evidence,
+    pattern: "assembly_evidence/*",
+    saveAs: { filename -> filename.replaceFirst(/^assembly_evidence\//, '') }
 
   input:
     tuple val(meta), path(asm)
 
   output:
     tuple val(meta), path("qc"), emit: qc_out
+    tuple val(meta), path("assembly_evidence/*"), emit: evidence_files
 
   script:
   """
@@ -750,6 +1046,58 @@ PY
   command -v quast.py >/dev/null 2>&1 && quast.py qc/assembly.fasta -o qc/quast -t ${task.cpus} || true
   command -v busco >/dev/null 2>&1 && busco -i qc/assembly.fasta -m genome -l ${params.busco_lineage} -o busco_${meta.id} -c ${task.cpus} --out_path qc || true
   command -v seqkit >/dev/null 2>&1 && seqkit fx2tab -n -i -g qc/assembly.fasta > qc/gc_by_contig.tsv || true
+
+  mkdir -p assembly_evidence
+  cp qc/assembly.fasta assembly_evidence/
+  cp qc/assembly_basic_stats.tsv assembly_evidence/
+  cp qc/${meta.id}_assembly_basic_stats_mqc.tsv assembly_evidence/
+  for f in qc/gc_by_contig.tsv; do
+    [[ -e "\$f" ]] && cp "\$f" assembly_evidence/
+  done
+  for d in qc/quast qc/busco_${meta.id}; do
+    [[ -e "\$d" ]] && cp -a "\$d" assembly_evidence/
+  done
+  {
+    printf 'tool\tpath\tversion\\n'
+    printf 'python3\t%s\t' "\$(command -v python3 || true)"
+    python3 --version 2>&1 | head -n 1 || true
+    printf 'quast.py\t%s\t' "\$(command -v quast.py || true)"
+    quast.py --version 2>&1 | head -n 1 || true
+    printf 'busco\t%s\t' "\$(command -v busco || true)"
+    busco --version 2>&1 | head -n 1 || true
+    printf 'seqkit\t%s\t' "\$(command -v seqkit || true)"
+    seqkit version 2>&1 | head -n 1 || true
+  } > assembly_evidence/tool_versions.tsv
+  python3 - <<'PY' > assembly_evidence/${meta.id}.05_assembly_qc.artifacts.tsv
+from pathlib import Path
+import hashlib
+
+root = Path("assembly_evidence")
+stage = "05_assembly_qc"
+tool = "assembly_qc"
+version = "UNKNOWN"
+tv = root / "tool_versions.tsv"
+if tv.exists():
+    for line in tv.read_text().splitlines()[1:]:
+        fields = line.split("\t")
+        if fields and fields[0] == "python3" and len(fields) >= 3 and fields[2].strip():
+            version = fields[2].strip()
+            break
+
+def sha256(path):
+    h = hashlib.sha256()
+    with path.open("rb") as fh:
+        for chunk in iter(lambda: fh.read(1024 * 1024), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+print("stage\tartifact\trelative_path\tsize\tSHA256\ttool\ttool_version")
+for path in sorted(root.rglob("*")):
+    if not path.is_file() or path.name.endswith(".artifacts.tsv"):
+        continue
+    rel = path.relative_to(root).as_posix()
+    print(f"{stage}\t{rel}\t{stage}/{rel}\t{path.stat().st_size}\t{sha256(path)}\t{tool}\t{version}")
+PY
   """
 }
 
@@ -852,12 +1200,19 @@ process FINAL_READ_MAPPING_QC {
   tag { meta.id }
   label 'qc'
   publishDir { "${params.outdir}/${meta.id}/06_assembly_qc/final_read_mapping" }, mode: params.publishMode, overwrite: true
+  publishDir { "${params.outdir}/${meta.id}/assembly_stages/06_mapping_qc" },
+    mode: params.publishMode,
+    overwrite: true,
+    enabled: params.retain_assembly_evidence,
+    pattern: "assembly_evidence/*",
+    saveAs: { filename -> filename.replaceFirst(/^assembly_evidence\//, '') }
 
   input:
     tuple val(meta), path(asm), path(ont_reads)
 
   output:
     tuple val(meta), path("mapping_qc"), emit: mapping_qc
+    tuple val(meta), path("assembly_evidence/*"), emit: evidence_files
 
   script:
   def readsForPython = ont_reads.collect { it.toString() }.join(' ')
@@ -868,7 +1223,10 @@ process FINAL_READ_MAPPING_QC {
   mkdir -p mapping_qc
   cp ${asm} mapping_qc/${meta.id}.final.fasta
 
-  minimap2 -x map-ont --secondary=no -t ${task.cpus} mapping_qc/${meta.id}.final.fasta ${ont_reads.join(' ')} > mapping_qc/${meta.id}.reads_vs_final.primary.paf
+  cat > mapping_qc/command.sh <<'EOF'
+minimap2 -x map-ont --secondary=no -t ${task.cpus} mapping_qc/${meta.id}.final.fasta ${ont_reads.join(' ')} > mapping_qc/${meta.id}.reads_vs_final.primary.paf
+EOF
+  minimap2 -x map-ont --secondary=no -t ${task.cpus} mapping_qc/${meta.id}.final.fasta ${ont_reads.join(' ')} > mapping_qc/${meta.id}.reads_vs_final.primary.paf 2> mapping_qc/minimap2.stderr
 
   python3 - <<'PY' > mapping_qc/${meta.id}_final_read_mapping_stats_raw.tsv
 import gzip
@@ -934,6 +1292,90 @@ with out.open('w') as f:
     print('# plot_type: table', file=f)
     for line in text:
         print(line, file=f)
+PY
+
+  mkdir -p assembly_evidence
+  cp mapping_qc/${meta.id}.final.fasta assembly_evidence/
+  cp mapping_qc/${meta.id}_final_read_mapping_stats_raw.tsv assembly_evidence/
+  cp mapping_qc/${meta.id}_final_read_mapping_stats_mqc.tsv assembly_evidence/
+  cp mapping_qc/command.sh assembly_evidence/
+  [[ -e mapping_qc/minimap2.stderr ]] && cp mapping_qc/minimap2.stderr assembly_evidence/
+  {
+    printf 'tool\tpath\tversion\\n'
+    printf 'minimap2\t%s\t' "\$(command -v minimap2 || true)"
+    minimap2 --version 2>&1 | head -n 1 || true
+    printf 'python3\t%s\t' "\$(command -v python3 || true)"
+    python3 --version 2>&1 | head -n 1 || true
+  } > assembly_evidence/tool_versions.tsv
+  python3 - <<'PY' > assembly_evidence/${meta.id}.06_mapping_qc.artifacts.tsv
+from pathlib import Path
+import hashlib
+
+root = Path("assembly_evidence")
+stage = "06_mapping_qc"
+tool = "minimap2"
+version = "UNKNOWN"
+tv = root / "tool_versions.tsv"
+if tv.exists():
+    for line in tv.read_text().splitlines()[1:]:
+        fields = line.split("\t")
+        if fields and fields[0] == "minimap2" and len(fields) >= 3 and fields[2].strip():
+            version = fields[2].strip()
+            break
+
+def sha256(path):
+    h = hashlib.sha256()
+    with path.open("rb") as fh:
+        for chunk in iter(lambda: fh.read(1024 * 1024), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+print("stage\tartifact\trelative_path\tsize\tSHA256\ttool\ttool_version")
+for path in sorted(root.rglob("*")):
+    if not path.is_file() or path.name.endswith(".artifacts.tsv"):
+        continue
+    rel = path.relative_to(root).as_posix()
+    print(f"{stage}\t{rel}\t{stage}/{rel}\t{path.stat().st_size}\t{sha256(path)}\t{tool}\t{version}")
+PY
+  """
+}
+
+process ASSEMBLY_EVIDENCE_MANIFEST {
+  tag { meta.id }
+  label 'qc'
+  publishDir { "${params.outdir}/${meta.id}/assembly_stages" },
+    mode: params.publishMode,
+    overwrite: true,
+    enabled: params.retain_assembly_evidence
+
+  input:
+    tuple val(meta), path(stage_manifests)
+
+  output:
+    tuple val(meta), path("${meta.id}.assembly_artifacts.tsv"), emit: manifest
+
+  script:
+  """
+  set -euo pipefail
+  python3 - <<'PY' > ${meta.id}.assembly_artifacts.tsv
+from pathlib import Path
+
+manifests = sorted(Path(".").glob("*.artifacts.tsv"))
+header = None
+rows = []
+for path in manifests:
+    lines = path.read_text().splitlines()
+    if not lines:
+        continue
+    if header is None:
+        header = lines[0]
+    for line in lines[1:]:
+        if line:
+            rows.append(line)
+
+print(header or "stage\\tartifact\\trelative_path\\tsize\\tSHA256\\ttool\\ttool_version")
+for row in sorted(rows, key=lambda x: x.split("\\t")[:3]):
+    print(row)
 PY
   """
 }
@@ -3233,75 +3675,173 @@ PY
 // --------------------------------------------
 // Workflow wiring
 // --------------------------------------------
-workflow {
+workflow READ_QC {
+  main:
+    READ_QC_RUN(GENOME_READS)
 
-  def reads_for_qc = GENOME_READS
-  if(params.run_read_qc) {
-    READ_QC(reads_for_qc)
-  }
+  emit:
+    qc_dir = READ_QC_RUN.out.qc_dir
+    report_inputs = READ_QC_RUN.out.qc_dir.map { meta, qcdir -> qcdir }
+}
 
-  // Assembly starting point.
-  // This branch can be skipped for functional-only smoke tests by setting
-  // run_assembly=false and disabling dependent genome-build/report toggles.
-  if(params.run_assembly) {
-    def assembly_start = GENOME_READS
+workflow ASSEMBLY_QC_FROM_GENOME {
+  take:
+    genome_ch
+    reads_ch
 
-  ASSEMBLE_FLYE(assembly_start)
-  def asm_ch = ASSEMBLE_FLYE.out.contigs
-  def assembly_stage_ch = ASSEMBLE_FLYE.out.contigs.map { meta, asm -> tuple(meta, 'flye', asm) }
+  main:
+    def report_inputs = Channel.empty()
+    def evidence_manifest_ch = Channel.empty()
 
-  if(params.run_purge_dups) {
-    PURGE_DUPS_SELF( asm_ch.join(GENOME_READS, by:0) )
-    assembly_stage_ch = assembly_stage_ch.mix(PURGE_DUPS_SELF.out.purged.map { meta, asm -> tuple(meta, 'purged', asm) })
-    asm_ch = PURGE_DUPS_SELF.out.purged
-  }
+    ASSEMBLY_QC_RUN(genome_ch)
+    report_inputs = report_inputs.mix(ASSEMBLY_QC_RUN.out.qc_out.map { meta, qcdir -> qcdir })
+    evidence_manifest_ch = evidence_manifest_ch.mix(ASSEMBLY_QC_RUN.out.evidence_files.map { meta, files ->
+      def evidenceFiles = files instanceof List ? files : [files]
+      def manifest = evidenceFiles.find { it.name.endsWith('.artifacts.tsv') }
+      tuple(meta, manifest)
+    })
 
-  if(params.run_polish) {
-    POLISH_RACON( asm_ch.join(GENOME_READS, by:0) )
-    assembly_stage_ch = assembly_stage_ch.mix(POLISH_RACON.out.racon_asm.map { meta, asm -> tuple(meta, 'racon', asm) })
-    POLISH_MEDAKA( POLISH_RACON.out.racon_asm.join(GENOME_READS, by:0) )
-    assembly_stage_ch = assembly_stage_ch.mix(POLISH_MEDAKA.out.polished.map { meta, asm -> tuple(meta, 'medaka', asm) })
-    asm_ch = POLISH_MEDAKA.out.polished
-  }
-
-  if(params.run_qc) {
-    ASSEMBLY_QC(asm_ch)
-    if(params.run_assembly_stage_qc) {
-      ASSEMBLY_STAGE_QC(assembly_stage_ch)
-    }
     if(params.run_mapping_qc) {
-      FINAL_READ_MAPPING_QC(asm_ch.join(GENOME_READS, by:0))
-    }
-  }
-
-  def hifiasm_stage_qc_ch = Channel.empty()
-  def hifiasm_mapping_qc_ch = Channel.empty()
-
-  if(params.run_hifiasm_ont) {
-    HIFIASM_ONT_ASSEMBLE(GENOME_READS)
-
-    def hifiasm_stage_ch = HIFIASM_ONT_ASSEMBLE.out.primary_fasta.map { meta, asm ->
-      tuple(meta, 'hifiasm_ont_primary', asm)
+      FINAL_READ_MAPPING_QC(genome_ch.join(reads_ch, by:0))
+      report_inputs = report_inputs.mix(FINAL_READ_MAPPING_QC.out.mapping_qc.map { meta, qcdir -> qcdir })
+      evidence_manifest_ch = evidence_manifest_ch.mix(FINAL_READ_MAPPING_QC.out.evidence_files.map { meta, files ->
+        def evidenceFiles = files instanceof List ? files : [files]
+        def manifest = evidenceFiles.find { it.name.endsWith('.artifacts.tsv') }
+        tuple(meta, manifest)
+      })
     }
 
-    if(params.run_qc && params.run_assembly_stage_qc) {
-      ASSEMBLY_STAGE_QC_HIFIASM(hifiasm_stage_ch)
+    if(params.retain_assembly_evidence) {
+      ASSEMBLY_EVIDENCE_MANIFEST(evidence_manifest_ch.groupTuple(by: 0))
     }
 
-    if(params.run_qc && params.run_mapping_qc) {
-      FINAL_READ_MAPPING_QC_HIFIASM(HIFIASM_ONT_ASSEMBLE.out.primary_fasta.join(GENOME_READS, by:0))
+  emit:
+    report_inputs = report_inputs
+}
+
+workflow ASSEMBLY_QC {
+  main:
+    def genome_ch = explicitGenomeChannel('ASSEMBLY_QC')
+    if(params.run_mapping_qc) {
+      requireGenomeIdInTsv(GENOMESHEET_FILE, 'genome_id', cleanString(params.entry_genome_id), 'ASSEMBLY_QC')
     }
-  }
+    ASSEMBLY_QC_FROM_GENOME(genome_ch, GENOME_READS)
 
-  def final_genome_ch = asm_ch
-  def masked_genome_ch = final_genome_ch
+  emit:
+    report_inputs = ASSEMBLY_QC_FROM_GENOME.out.report_inputs
+}
 
-  if(params.run_repeat) {
+workflow ASSEMBLY {
+  main:
+    if(!params.run_assembly) die("ENTRY ASSEMBLY requires --run_assembly true")
+
+    def report_inputs = Channel.empty()
+
+    if(params.run_read_qc) {
+      READ_QC()
+      report_inputs = report_inputs.mix(READ_QC.out.report_inputs)
+    }
+
+    ASSEMBLE_FLYE(GENOME_READS)
+    def asm_ch = ASSEMBLE_FLYE.out.contigs
+    def assembly_stage_ch = ASSEMBLE_FLYE.out.contigs.map { meta, asm -> tuple(meta, 'flye', asm) }
+    def assembly_evidence_manifest_ch = ASSEMBLE_FLYE.out.evidence_files.map { meta, files ->
+      def evidenceFiles = files instanceof List ? files : [files]
+      def manifest = evidenceFiles.find { it.name.endsWith('.artifacts.tsv') }
+      tuple(meta, manifest)
+    }
+
+    if(params.run_purge_dups) {
+      PURGE_DUPS_SELF(asm_ch.join(GENOME_READS, by:0))
+      assembly_stage_ch = assembly_stage_ch.mix(PURGE_DUPS_SELF.out.purged.map { meta, asm -> tuple(meta, 'purged', asm) })
+      assembly_evidence_manifest_ch = assembly_evidence_manifest_ch.mix(PURGE_DUPS_SELF.out.evidence_files.map { meta, files ->
+        def evidenceFiles = files instanceof List ? files : [files]
+        def manifest = evidenceFiles.find { it.name.endsWith('.artifacts.tsv') }
+        tuple(meta, manifest)
+      })
+      asm_ch = PURGE_DUPS_SELF.out.purged
+    }
+
+    if(params.run_polish) {
+      POLISH_RACON(asm_ch.join(GENOME_READS, by:0))
+      assembly_stage_ch = assembly_stage_ch.mix(POLISH_RACON.out.racon_asm.map { meta, asm -> tuple(meta, 'racon', asm) })
+      assembly_evidence_manifest_ch = assembly_evidence_manifest_ch.mix(POLISH_RACON.out.evidence_files.map { meta, files ->
+        def evidenceFiles = files instanceof List ? files : [files]
+        def manifest = evidenceFiles.find { it.name.endsWith('.artifacts.tsv') }
+        tuple(meta, manifest)
+      })
+
+      POLISH_MEDAKA(POLISH_RACON.out.racon_asm.join(GENOME_READS, by:0))
+      assembly_stage_ch = assembly_stage_ch.mix(POLISH_MEDAKA.out.polished.map { meta, asm -> tuple(meta, 'medaka', asm) })
+      assembly_evidence_manifest_ch = assembly_evidence_manifest_ch.mix(POLISH_MEDAKA.out.evidence_files.map { meta, files ->
+        def evidenceFiles = files instanceof List ? files : [files]
+        def manifest = evidenceFiles.find { it.name.endsWith('.artifacts.tsv') }
+        tuple(meta, manifest)
+      })
+      asm_ch = POLISH_MEDAKA.out.polished
+    }
+
+    if(params.run_qc) {
+      ASSEMBLY_QC_RUN(asm_ch)
+      report_inputs = report_inputs.mix(ASSEMBLY_QC_RUN.out.qc_out.map { meta, qcdir -> qcdir })
+      assembly_evidence_manifest_ch = assembly_evidence_manifest_ch.mix(ASSEMBLY_QC_RUN.out.evidence_files.map { meta, files ->
+        def evidenceFiles = files instanceof List ? files : [files]
+        def manifest = evidenceFiles.find { it.name.endsWith('.artifacts.tsv') }
+        tuple(meta, manifest)
+      })
+
+      if(params.run_assembly_stage_qc) {
+        ASSEMBLY_STAGE_QC(assembly_stage_ch)
+        report_inputs = report_inputs.mix(ASSEMBLY_STAGE_QC.out.stage_qc.map { meta, stage, qcdir -> qcdir })
+      }
+
+      if(params.run_mapping_qc) {
+        FINAL_READ_MAPPING_QC(asm_ch.join(GENOME_READS, by:0))
+        report_inputs = report_inputs.mix(FINAL_READ_MAPPING_QC.out.mapping_qc.map { meta, qcdir -> qcdir })
+        assembly_evidence_manifest_ch = assembly_evidence_manifest_ch.mix(FINAL_READ_MAPPING_QC.out.evidence_files.map { meta, files ->
+          def evidenceFiles = files instanceof List ? files : [files]
+          def manifest = evidenceFiles.find { it.name.endsWith('.artifacts.tsv') }
+          tuple(meta, manifest)
+        })
+      }
+    }
+
+    if(params.retain_assembly_evidence) {
+      ASSEMBLY_EVIDENCE_MANIFEST(assembly_evidence_manifest_ch.groupTuple(by: 0))
+    }
+
+    if(params.run_hifiasm_ont) {
+      HIFIASM_ONT_ASSEMBLE(GENOME_READS)
+
+      def hifiasm_stage_ch = HIFIASM_ONT_ASSEMBLE.out.primary_fasta.map { meta, asm ->
+        tuple(meta, 'hifiasm_ont_primary', asm)
+      }
+
+      if(params.run_qc && params.run_assembly_stage_qc) {
+        ASSEMBLY_STAGE_QC_HIFIASM(hifiasm_stage_ch)
+        report_inputs = report_inputs.mix(ASSEMBLY_STAGE_QC_HIFIASM.out.stage_qc.map { meta, stage, qcdir -> qcdir })
+      }
+
+      if(params.run_qc && params.run_mapping_qc) {
+        FINAL_READ_MAPPING_QC_HIFIASM(HIFIASM_ONT_ASSEMBLE.out.primary_fasta.join(GENOME_READS, by:0))
+        report_inputs = report_inputs.mix(FINAL_READ_MAPPING_QC_HIFIASM.out.mapping_qc.map { meta, qcdir -> qcdir })
+      }
+    }
+
+  emit:
+    final_genome = asm_ch
+    report_inputs = report_inputs
+}
+
+workflow REPEAT_ANNOTATION_FROM_GENOME {
+  take:
+    final_genome_ch
+
+  main:
     EDTA_REPEAT(final_genome_ch)
-    REPEATMASKER_CUSTOM( final_genome_ch.join(EDTA_REPEAT.out.edta_dir.map { meta, edta_dir, edta_manifest -> tuple(meta, edta_dir) }, by:0) )
+    REPEATMASKER_CUSTOM(final_genome_ch.join(EDTA_REPEAT.out.edta_dir.map { meta, edta_dir, edta_manifest -> tuple(meta, edta_dir) }, by:0))
 
-    // Prefer softmasked genome if RepeatMasker produced it; otherwise keep polished genome.
-    masked_genome_ch = REPEATMASKER_CUSTOM.out.masked_out.map { meta, repeat_dir ->
+    def masked_genome_ch = REPEATMASKER_CUSTOM.out.masked_out.map { meta, repeat_dir ->
       def masked = file("${repeat_dir}/${meta.id}.softmasked.fa")
       if(masked.exists()) {
         tuple(meta, masked)
@@ -3310,9 +3850,27 @@ workflow {
         tuple(meta, fall)
       }
     }
-  }
 
-  if(params.run_annotation) {
+  emit:
+    masked_genome = masked_genome_ch
+    report_inputs = REPEATMASKER_CUSTOM.out.masked_out.map { meta, repeatdir -> repeatdir }
+}
+
+workflow REPEAT_ANNOTATION {
+  main:
+    def final_genome_ch = explicitGenomeChannel('REPEAT_ANNOTATION')
+    REPEAT_ANNOTATION_FROM_GENOME(final_genome_ch)
+
+  emit:
+    masked_genome = REPEAT_ANNOTATION_FROM_GENOME.out.masked_genome
+    report_inputs = REPEAT_ANNOTATION_FROM_GENOME.out.report_inputs
+}
+
+workflow STRUCTURAL_ANNOTATION_FROM_GENOME {
+  take:
+    masked_genome_ch
+
+  main:
     def genome_for_anno = masked_genome_ch.map { gmeta, genome_fa -> tuple(gmeta.id, gmeta, genome_fa) }
     def evidence_files_ch = Channel.empty()
     def rna_bams_for_braker_ch = Channel.empty()
@@ -3455,11 +4013,34 @@ workflow {
       }
 
     ANNOTATION_BUNDLE(bundle_ready)
-  }
+}
 
-  } else {
-    log.info("Skipping genome assembly branch because params.run_assembly=false")
-  }
+workflow STRUCTURAL_ANNOTATION {
+  main:
+    def masked_genome_ch = explicitGenomeChannel('STRUCTURAL_ANNOTATION')
+    requireGenomeIdInTsv(ANNOTATIONSHEET_FILE, 'genome_id', cleanString(params.entry_genome_id), 'STRUCTURAL_ANNOTATION')
+    STRUCTURAL_ANNOTATION_FROM_GENOME(masked_genome_ch)
+}
+
+workflow FUNCTIONAL_ANNOTATION {
+  main:
+    if(!FUNCTIONAL_ANNOTATIONSHEET_FILE.exists()) {
+      die("ENTRY FUNCTIONAL_ANNOTATION functional_annotationsheet not found: ${params.functional_annotationsheet}")
+    }
+    if(!params.run_functional_phase1 && !params.run_functional_eggnog && !params.run_functional_phase3_summary) {
+      die("ENTRY FUNCTIONAL_ANNOTATION requires at least one functional phase toggle to be true")
+    }
+    if(params.run_functional_phase3_summary && params.functional_phase3_require_existing) {
+      [
+        FUNCTIONAL_PHASE3_COMBINED_ANNOTATIONS_FILE,
+        FUNCTIONAL_PHASE3_EGGNOG_SUMMARY_FILE,
+        FUNCTIONAL_PHASE3_PHASE2_SUMMARY_FILE,
+        FUNCTIONAL_PHASE3_DSX_AUDIT_FILE,
+        FUNCTIONAL_PHASE3_PHASE1_SUMMARY_FILE
+      ].each { f ->
+        if(!f.exists()) die("ENTRY FUNCTIONAL_ANNOTATION Phase 3 required input not found: ${f}")
+      }
+    }
 
   def functionalSpeciesInclude = cleanString(params.functional_species_include)
     .split(',')
@@ -3507,7 +4088,7 @@ workflow {
       )
     }
 
-  if(params.run_functional_annotation && params.run_functional_phase1) {
+  if(params.run_functional_phase1) {
     FUNCTIONAL_MANIFEST_AUDIT(Channel.of(FUNCTIONAL_ANNOTATIONSHEET_FILE))
 
     FUNCTIONAL_FASTA_STATS(functional_fasta_ready_all)
@@ -3519,7 +4100,7 @@ workflow {
     )
   }
 
-  if(params.run_functional_annotation && params.run_functional_eggnog) {
+  if(params.run_functional_eggnog) {
     def functional_eggnog_ready = functional_fasta_ready_selected
       .map { meta, protein_fasta, cds_fasta -> tuple(meta, protein_fasta) }
 
@@ -3543,7 +4124,7 @@ workflow {
     }
   }
 
-  if(params.run_functional_annotation && params.run_functional_phase3_summary) {
+  if(params.run_functional_phase3_summary) {
     FUNCTIONAL_PHASE3_REPORT(
       functional_phase3_ready_selected,
       Channel.value(FUNCTIONAL_PHASE3_COMBINED_ANNOTATIONS_FILE),
@@ -3555,20 +4136,50 @@ workflow {
     )
   }
 
+}
+
+workflow FULL {
+  main:
+  def report_inputs = Channel.empty()
+
+  if(params.run_assembly) {
+    ASSEMBLY()
+    def final_genome_ch = ASSEMBLY.out.final_genome
+    def masked_genome_ch = final_genome_ch
+    report_inputs = report_inputs.mix(ASSEMBLY.out.report_inputs)
+
+    if(params.run_repeat) {
+      REPEAT_ANNOTATION_FROM_GENOME(final_genome_ch)
+      masked_genome_ch = REPEAT_ANNOTATION_FROM_GENOME.out.masked_genome
+      report_inputs = report_inputs.mix(REPEAT_ANNOTATION_FROM_GENOME.out.report_inputs)
+    }
+
+    if(params.run_annotation) {
+      STRUCTURAL_ANNOTATION_FROM_GENOME(masked_genome_ch)
+    }
+  } else {
+    log.info("Skipping genome assembly branch because params.run_assembly=false")
+  }
+
+  if(params.run_functional_annotation) {
+    FUNCTIONAL_ANNOTATION()
+  }
+
   if(params.run_multiqc) {
-    def report_inputs = Channel.empty()
-    if(params.run_read_qc) report_inputs = report_inputs.mix(READ_QC.out.qc_dir.map{ meta, qcdir -> qcdir })
-    if(params.run_qc)      report_inputs = report_inputs.mix(ASSEMBLY_QC.out.qc_out.map{ meta, qcdir -> qcdir })
-    if(params.run_qc && params.run_assembly_stage_qc) report_inputs = report_inputs.mix(ASSEMBLY_STAGE_QC.out.stage_qc.map{ meta, stage, qcdir -> qcdir })
-    if(params.run_qc && params.run_mapping_qc) report_inputs = report_inputs.mix(FINAL_READ_MAPPING_QC.out.mapping_qc.map{ meta, qcdir -> qcdir })
-    if(params.run_repeat) report_inputs = report_inputs.mix(REPEATMASKER_CUSTOM.out.masked_out.map{ meta, repeatdir -> repeatdir })
-    if(params.run_hifiasm_ont && params.run_qc && params.run_assembly_stage_qc) {report_inputs = report_inputs.mix(ASSEMBLY_STAGE_QC_HIFIASM.out.stage_qc.map{ meta, stage, qcdir -> qcdir })}
-    if(params.run_hifiasm_ont && params.run_qc && params.run_mapping_qc) {report_inputs = report_inputs.mix(FINAL_READ_MAPPING_QC_HIFIASM.out.mapping_qc.map{ meta, qcdir -> qcdir })}
     MULTIQC_REPORT(report_inputs.collect())
   }
 }
 
+workflow {
+  FULL()
+}
+
 
 // USAGE
-// Fresh run:  sbatch Run_nf_gen-annot.sh
-// Resume:     sbatch --export=ALL,RESUME=true,RUN_TAG=<original_run_tag> Run_nf_gen-annot.sh
+// sbatch Run_nf_gen-annot.sh
+// sbatch --export=ALL,ENTRY=READ_QC Run_nf_gen-annot.sh
+// sbatch --export=ALL,ENTRY=ASSEMBLY Run_nf_gen-annot.sh
+// sbatch --export=ALL,ENTRY=ASSEMBLY_QC,ENTRY_GENOME_ID=zc_ont_v1,ENTRY_GENOME_FASTA=/path/to/zces-2.0_consensus.fasta Run_nf_gen-annot.sh
+// sbatch --export=ALL,ENTRY=REPEAT_ANNOTATION,ENTRY_GENOME_ID=zc_ont_v1,ENTRY_GENOME_FASTA=/path/to/zces-2.0_consensus.fasta Run_nf_gen-annot.sh
+// sbatch --export=ALL,ENTRY=STRUCTURAL_ANNOTATION,ENTRY_GENOME_ID=zc_ont_v1,ENTRY_GENOME_FASTA=/path/to/zc_ont_v1.softmasked.fa Run_nf_gen-annot.sh
+// sbatch --export=ALL,ENTRY=FUNCTIONAL_ANNOTATION,RUN_FUNCTIONAL_PHASE1=true Run_nf_gen-annot.sh

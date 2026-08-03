@@ -15,6 +15,9 @@ report.html
 dag.html
 *.dot
 
+# Agent instruction/guide
+docs/
+
 # Large pipeline outputs
 results/
 out/

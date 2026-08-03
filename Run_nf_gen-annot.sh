@@ -21,6 +21,7 @@ export NXF_FILE_CREATION_MODE=0755
 # Optional high-level overrides only.
 # Leave unset to use nextflow.config defaults.
 MODE="${MODE:-full}"
+ENTRY="${ENTRY:-FULL}"
 RESUME="${RESUME:-false}"
 
 PROJECT_DIR="${PROJECT_DIR:-/scratch/vzf0010/gen_annot}"
@@ -90,6 +91,11 @@ GENOMESHEET="${GENOMESHEET:-}"
 ANNOTATIONSHEET="${ANNOTATIONSHEET:-}"
 FUNCTIONAL_ANNOTATIONSHEET="${FUNCTIONAL_ANNOTATIONSHEET:-}"
 OUTDIR="${OUTDIR:-}"
+ENTRY_GENOME_FASTA="${ENTRY_GENOME_FASTA:-}"
+ENTRY_GENOME_ID="${ENTRY_GENOME_ID:-}"
+ENTRY_SPECIES="${ENTRY_SPECIES:-}"
+ENTRY_GENOME_SIZE="${ENTRY_GENOME_SIZE:-}"
+ENTRY_SEX="${ENTRY_SEX:-}"
 
 BUSCO_LINEAGE="${BUSCO_LINEAGE:-}"
 MEDAKA_MODEL="${MEDAKA_MODEL:-}"
@@ -122,6 +128,15 @@ FUNCTIONAL_PHASE3_PHASE1_SUMMARY="${FUNCTIONAL_PHASE3_PHASE1_SUMMARY:-}"
 FUNCTIONAL_PHASE3_REQUIRE_EXISTING="${FUNCTIONAL_PHASE3_REQUIRE_EXISTING:-}"
 
 WITH_DAG="${WITH_DAG:-}"
+
+case "$ENTRY" in
+  FULL|READ_QC|ASSEMBLY|ASSEMBLY_QC|REPEAT_ANNOTATION|STRUCTURAL_ANNOTATION|FUNCTIONAL_ANNOTATION)
+    ;;
+  *)
+    echo "ERROR: ENTRY must be one of: FULL | READ_QC | ASSEMBLY | ASSEMBLY_QC | REPEAT_ANNOTATION | STRUCTURAL_ANNOTATION | FUNCTIONAL_ANNOTATION" >&2
+    exit 2
+    ;;
+esac
 
 case "$MODE" in
   full)
@@ -350,6 +365,11 @@ fi
 [[ -n "$ANNOTATIONSHEET" ]] && NF_CMD+=( --annotationsheet "$ANNOTATIONSHEET" )
 [[ -n "$FUNCTIONAL_ANNOTATIONSHEET" ]] && NF_CMD+=( --functional_annotationsheet "$FUNCTIONAL_ANNOTATIONSHEET" )
 [[ -n "$OUTDIR"          ]] && NF_CMD+=( --outdir "$OUTDIR" )
+[[ -n "$ENTRY_GENOME_FASTA" ]] && NF_CMD+=( --entry_genome_fasta "$ENTRY_GENOME_FASTA" )
+[[ -n "$ENTRY_GENOME_ID"    ]] && NF_CMD+=( --entry_genome_id "$ENTRY_GENOME_ID" )
+[[ -n "$ENTRY_SPECIES"      ]] && NF_CMD+=( --entry_species "$ENTRY_SPECIES" )
+[[ -n "$ENTRY_GENOME_SIZE"  ]] && NF_CMD+=( --entry_genome_size "$ENTRY_GENOME_SIZE" )
+[[ -n "$ENTRY_SEX"          ]] && NF_CMD+=( --entry_sex "$ENTRY_SEX" )
 
 [[ -n "$BUSCO_LINEAGE"        ]] && NF_CMD+=( --busco_lineage "$BUSCO_LINEAGE" )
 [[ -n "$MEDAKA_MODEL"         ]] && NF_CMD+=( --medaka_model "$MEDAKA_MODEL" )
@@ -385,6 +405,10 @@ fi
 [[ -n "$HIFIASM_EXTRA_ARGS" ]] && NF_CMD+=( --hifiasm_extra_args "$HIFIASM_EXTRA_ARGS" )
 [[ -n "$WITH_DAG"             ]] && NF_CMD+=( $WITH_DAG )
 
+if [[ "$ENTRY" != "FULL" ]]; then
+  NF_CMD+=( -entry "$ENTRY" )
+fi
+
 if [[ "$RESUME" == "true" ]]; then
   NF_CMD+=( -resume )
 fi
@@ -394,12 +418,18 @@ echo "PROJECT_DIR=$PROJECT_DIR"
 echo "RUN_TAG=$RUN_TAG"
 echo "RESUME=$RESUME"
 echo "MODE=$MODE PROFILE=$PROFILE"
+echo "ENTRY=$ENTRY"
 echo "MAIN_NF=$MAIN_NF"
 echo "CONFIG=$CONFIG"
 echo "GENOMESHEET=${GENOMESHEET:-<config default>}"
 echo "ANNOTATIONSHEET=${ANNOTATIONSHEET:-<config default>}"
 echo "FUNCTIONAL_ANNOTATIONSHEET=${FUNCTIONAL_ANNOTATIONSHEET:-<config default>}"
 echo "OUTDIR=${OUTDIR:-<config default>}"
+echo "ENTRY_GENOME_FASTA=${ENTRY_GENOME_FASTA:-<not set>}"
+echo "ENTRY_GENOME_ID=${ENTRY_GENOME_ID:-<not set>}"
+echo "ENTRY_SPECIES=${ENTRY_SPECIES:-<not set>}"
+echo "ENTRY_GENOME_SIZE=${ENTRY_GENOME_SIZE:-<not set>}"
+echo "ENTRY_SEX=${ENTRY_SEX:-<not set>}"
 echo "NXF_HOME=$NXF_HOME"
 echo "NXF_WORK=$NXF_WORK"
 echo "NXF_TEMP=$NXF_TEMP"
@@ -454,6 +484,9 @@ exec "${NF_CMD[@]}"
 #
 # Standard full run:
 # sbatch Run_nf_gen-annot.sh
+#
+# Named assembly entry:
+# sbatch --export=ALL,ENTRY=ASSEMBLY Run_nf_gen-annot.sh
 #
 # Resume an existing completed/partial run tag:
 # sbatch --export=ALL,RESUME=true,RUN_TAG=<original_run_tag> Run_nf_gen-annot.sh
