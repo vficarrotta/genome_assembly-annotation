@@ -23,7 +23,8 @@ nextflow.enable.dsl=2
 params.genomesheet     = params.genomesheet     ?: "${workflow.projectDir}/manifests/genomesheet.tsv"
 params.annotationsheet = params.annotationsheet ?: "${workflow.projectDir}/manifests/annotationsheet.tsv"
 params.functional_annotationsheet = params.functional_annotationsheet ?: "${workflow.projectDir}/manifests/functional_annotation.tsv"
-params.outdir          = params.outdir          ?: "${workflow.projectDir}/results"
+params.run_tag         = params.run_tag         ?: (System.getenv('RUN_TAG') ?: "unknown_run")
+params.outdir          = params.outdir          ?: "${workflow.projectDir}/results/${params.run_tag}"
 params.publishMode     = params.publishMode     ?: "copy"
 
 params.run_read_qc        = params.run_read_qc        == null ? true  : params.run_read_qc
@@ -42,7 +43,7 @@ params.run_protein_evidence = params.run_protein_evidence == null ? false : para
 params.run_braker3        = params.run_braker3        == null ? true : params.run_braker3
 params.run_pasa           = params.run_pasa           == null ? false : params.run_pasa
 params.run_multiqc        = params.run_multiqc        == null ? true  : params.run_multiqc
-params.run_hifiasm_ont    = params.run_hifiasm_ont    == null ? false : params.run_hifiasm_ont
+params.run_hifiasm_ont    = params.run_hifiasm_ont    == null ? true : params.run_hifiasm_ont
 params.run_functional_annotation = params.run_functional_annotation == null ? false : params.run_functional_annotation
 params.run_functional_phase1 = params.run_functional_phase1 == null ? true : params.run_functional_phase1
 params.run_functional_eggnog = params.run_functional_eggnog == null ? false : params.run_functional_eggnog
@@ -105,14 +106,13 @@ params.entry_run_tag      = params.entry_run_tag      ?: ""
 params.entry_assembly_stage = params.entry_assembly_stage ?: ""
 params.entry_repeat_stage = params.entry_repeat_stage ?: ""
 params.entry_annotation_stage = params.entry_annotation_stage ?: ""
-params.entry_assembly_manifest = params.entry_assembly_manifest ?: "${workflow.projectDir}/manifests/assembly_outputs.tsv"
-params.entry_repeat_manifest = params.entry_repeat_manifest ?: "${workflow.projectDir}/manifests/repeat_outputs.tsv"
-params.entry_structural_manifest = params.entry_structural_manifest ?: "${workflow.projectDir}/manifests/structural_annotation_outputs.tsv"
+params.entry_assembly_manifest = params.entry_assembly_manifest ?: ""
+params.entry_repeat_manifest = params.entry_repeat_manifest ?: ""
+params.entry_structural_manifest = params.entry_structural_manifest ?: ""
 params.entry_gff3 = params.entry_gff3 ?: ""
 params.entry_gtf = params.entry_gtf ?: ""
 params.entry_protein_fasta = params.entry_protein_fasta ?: ""
 params.entry_cds_fasta = params.entry_cds_fasta ?: ""
-params.run_tag = params.run_tag ?: (System.getenv('RUN_TAG') ?: "unknown_run")
 
 // --------------------------------------------
 // Helpers
@@ -199,6 +199,30 @@ def readTsvRows(pathObj, entryName) {
   }
 }
 
+def handoffRows(kind, explicitPath, entryName) {
+  def manifestName = "${kind}_outputs.tsv"
+  def explicit = cleanString(explicitPath)
+  if(explicit) {
+    return readTsvRows(file(explicit), entryName)
+  }
+
+  def runTag = cleanString(params.entry_run_tag)
+  if(runTag) {
+    def runManifest = file("${workflow.projectDir}/manifests/runs/${runTag}/${manifestName}")
+    return readTsvRows(runManifest, entryName)
+  }
+
+  def root = new File("${workflow.projectDir}/manifests/runs")
+  if(!root.exists()) die("ENTRY ${entryName} has no explicit manifest and no run manifests directory exists: ${root}")
+  def rows = []
+  root.eachDir { d ->
+    def candidate = new File(d, manifestName)
+    if(candidate.exists()) rows.addAll(readTsvRows(file(candidate.canonicalPath), entryName))
+  }
+  if(rows.isEmpty()) die("ENTRY ${entryName} found no ${manifestName} rows under ${root}; set ENTRY_RUN_TAG or ENTRY_*_MANIFEST")
+  return rows
+}
+
 def requireExistingPath(pathText, entryName, columnName) {
   def p = file(pathText)
   if(!p.exists()) die("ENTRY ${entryName} resolved ${columnName} does not exist: ${pathText}")
@@ -214,7 +238,7 @@ def selectHandoffRow(rows, entryName, stageParam, finalColumnName='is_final') {
   if(genomeId) selected = selected.findAll { it.genome_id == genomeId }
   if(runTag) selected = selected.findAll { it.run_tag == runTag }
   if(stage) selected = selected.findAll { it.stage == stage }
-  if(!genomeId && !runTag && !stage) selected = selected.findAll { (it[finalColumnName] ?: '').toLowerCase() == 'true' }
+  if(!stage) selected = selected.findAll { (it[finalColumnName] ?: '').toLowerCase() == 'true' }
 
   if(selected.isEmpty()) die("ENTRY ${entryName} could not resolve a handoff row from genome_id='${genomeId}', run_tag='${runTag}', stage='${stage}'")
   if(selected.size() > 1) die("ENTRY ${entryName} handoff lookup is ambiguous (${selected.size()} rows); set ENTRY_GENOME_ID, ENTRY_RUN_TAG, or stage")
@@ -223,7 +247,7 @@ def selectHandoffRow(rows, entryName, stageParam, finalColumnName='is_final') {
 
 def assemblyHandoffGenomeChannel(entryName) {
   if(cleanString(params.entry_genome_fasta)) return explicitGenomeChannel(entryName)
-  def row = selectHandoffRow(readTsvRows(file(params.entry_assembly_manifest), entryName), entryName, params.entry_assembly_stage)
+  def row = selectHandoffRow(handoffRows('assembly', params.entry_assembly_manifest, entryName), entryName, params.entry_assembly_stage)
   def fasta = requireExistingPath(row.fasta_path, entryName, 'fasta_path')
   def meta = [
     id          : row.genome_id,
@@ -231,14 +255,14 @@ def assemblyHandoffGenomeChannel(entryName) {
     genome_size : cleanString(params.entry_genome_size),
     sex         : cleanString(params.entry_sex) ?: 'unknown',
     ref_fasta   : row.fasta_path,
-    notes       : "Resolved from ${params.entry_assembly_manifest}"
+    notes       : "Resolved from assembly handoff manifest"
   ]
   return Channel.of(tuple(meta, fasta))
 }
 
 def repeatHandoffGenomeChannel(entryName) {
   if(cleanString(params.entry_genome_fasta)) return explicitGenomeChannel(entryName)
-  def row = selectHandoffRow(readTsvRows(file(params.entry_repeat_manifest), entryName), entryName, params.entry_repeat_stage)
+  def row = selectHandoffRow(handoffRows('repeat', params.entry_repeat_manifest, entryName), entryName, params.entry_repeat_stage)
   def fasta = requireExistingPath(row.fasta_path, entryName, 'fasta_path')
   def meta = [
     id          : row.genome_id,
@@ -246,7 +270,7 @@ def repeatHandoffGenomeChannel(entryName) {
     genome_size : cleanString(params.entry_genome_size),
     sex         : cleanString(params.entry_sex) ?: 'unknown',
     ref_fasta   : row.fasta_path,
-    notes       : "Resolved from ${params.entry_repeat_manifest}"
+    notes       : "Resolved from repeat handoff manifest"
   ]
   return Channel.of(tuple(meta, fasta))
 }
@@ -290,7 +314,7 @@ def structuralFunctionalMetaChannel(entryName) {
     die("ENTRY ${entryName} explicit annotation handoff requires all of ENTRY_GFF3, ENTRY_GTF, ENTRY_PROTEIN_FASTA, and ENTRY_CDS_FASTA")
   }
 
-  def rows = readTsvRows(file(params.entry_structural_manifest), entryName)
+  def rows = handoffRows('structural_annotation', params.entry_structural_manifest, entryName)
   def genomeId = cleanString(params.entry_genome_id)
   def runTag = cleanString(params.entry_run_tag)
   def stage = cleanString(params.entry_annotation_stage)
@@ -299,7 +323,7 @@ def structuralFunctionalMetaChannel(entryName) {
   if(runTag) selected = selected.findAll { it.run_tag == runTag }
   if(stage) selected = selected.findAll { it.stage == stage }
   selected = selected.findAll { (it.is_final ?: '').toLowerCase() == 'true' }
-  if(selected.isEmpty()) die("ENTRY ${entryName} could not resolve annotation products from ${params.entry_structural_manifest}")
+  if(selected.isEmpty()) die("ENTRY ${entryName} could not resolve annotation products from structural annotation handoff manifests")
 
   def grouped = selected.groupBy { "${it.genome_id}\t${it.run_tag}\t${it.stage}" }
   def complete = grouped.findAll { key, vals ->
@@ -332,7 +356,7 @@ def structuralFunctionalMetaChannel(entryName) {
     manuscript_doi: '',
     source_url: '',
     resource_role: 'structural_handoff',
-    notes: "Resolved from ${params.entry_structural_manifest}"
+    notes: "Resolved from structural annotation handoff manifest"
   ]
   return Channel.of(meta)
 }
@@ -778,6 +802,12 @@ process HIFIASM_ONT_ASSEMBLE {
   tag { meta.id }
   label 'assemble'
   publishDir { "${params.outdir}/${meta.id}/02_assembly_hifiasm_ont" }, mode: params.publishMode, overwrite: true
+  publishDir { "${params.outdir}/${meta.id}/assembly_stages/01b_hifiasm_ont" },
+    mode: params.publishMode,
+    overwrite: true,
+    enabled: params.retain_assembly_evidence,
+    pattern: "assembly_evidence/*",
+    saveAs: { filename -> filename.replaceFirst(/^assembly_evidence\//, '') }
 
   input:
     tuple val(meta), path(ont_reads)
@@ -785,6 +815,7 @@ process HIFIASM_ONT_ASSEMBLE {
   output:
     tuple val(meta), path("${meta.id}.hifiasm_ont.primary.fa"), emit: primary_fasta
     tuple val(meta), path("hifiasm_out"), emit: hifiasm_dir
+    tuple val(meta), path("assembly_evidence/*"), emit: evidence_files
 
   script:
   """
@@ -794,6 +825,15 @@ process HIFIASM_ONT_ASSEMBLE {
   test -x "\$HIFIASM_BIN"
 
   mkdir -p hifiasm_out
+
+  cat > hifiasm_out/command.sh <<'EOF'
+"$HIFIASM_BIN" \
+  ${params.hifiasm_extra_args} \
+  -t ${task.cpus} \
+  -o hifiasm_out/${meta.id}.hifiasm_ont \
+  ${ont_reads.join(' ')} \
+  2> hifiasm_out/${meta.id}.hifiasm_ont.log
+EOF
 
   "\$HIFIASM_BIN" \
     ${params.hifiasm_extra_args} \
@@ -814,6 +854,48 @@ process HIFIASM_ONT_ASSEMBLE {
 
   awk '/^S/{print ">"\$2"\\n"\$3}' "\$GFA" > ${meta.id}.hifiasm_ont.primary.fa
   test -s ${meta.id}.hifiasm_ont.primary.fa
+
+  mkdir -p assembly_evidence
+  cp ${meta.id}.hifiasm_ont.primary.fa assembly_evidence/
+  cp hifiasm_out/command.sh assembly_evidence/
+  for f in hifiasm_out/*.gfa hifiasm_out/*.log; do
+    [[ -e "\$f" ]] && cp "\$f" assembly_evidence/
+  done
+  {
+    printf 'tool\tpath\tversion\\n'
+    printf 'hifiasm\t%s\t' "\$HIFIASM_BIN"
+    "\$HIFIASM_BIN" --version 2>&1 | head -n 1 || true
+  } > assembly_evidence/tool_versions.tsv
+  python3 - <<'PY' > assembly_evidence/${meta.id}.01b_hifiasm_ont.artifacts.tsv
+from pathlib import Path
+import hashlib
+
+root = Path("assembly_evidence")
+stage = "01b_hifiasm_ont"
+tool = "hifiasm_ont"
+version = "UNKNOWN"
+tv = root / "tool_versions.tsv"
+if tv.exists():
+    for line in tv.read_text().splitlines()[1:]:
+        fields = line.split("\t")
+        if fields and fields[0] == "hifiasm" and len(fields) >= 3 and fields[2].strip():
+            version = fields[2].strip()
+            break
+
+def sha256(path):
+    h = hashlib.sha256()
+    with path.open("rb") as fh:
+        for chunk in iter(lambda: fh.read(1024 * 1024), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+print("stage\tartifact\trelative_path\tsize\tSHA256\ttool\ttool_version")
+for path in sorted(root.rglob("*")):
+    if not path.is_file() or path.name.endswith(".artifacts.tsv"):
+        continue
+    rel = path.relative_to(root).as_posix()
+    print(f"{stage}\t{rel}\t{stage}/{rel}\t{path.stat().st_size}\t{sha256(path)}\t{tool}\t{version}")
+PY
   """
 }
 
@@ -3793,13 +3875,13 @@ def infer_sample(path):
     parts = list(path.parts)
 
     # Published assembly QC path:
-    # results/<genome_id>/06_assembly_qc/qc/assembly_basic_stats.tsv
+    # results/<run_tag>/<genome_id>/06_assembly_qc/qc/assembly_basic_stats.tsv
     for i, part in enumerate(parts):
         if part == "06_assembly_qc" and i > 0:
             return parts[i-1]
 
     # Published read QC path:
-    # results/<genome_id>/01_read_qc/reads.qc/read_length_summary.tsv
+    # results/<run_tag>/<genome_id>/01_read_qc/reads.qc/read_length_summary.tsv
     for i, part in enumerate(parts):
         if part == "01_read_qc" and i > 0:
             return parts[i-1]
@@ -3975,8 +4057,8 @@ def published_path(stage, name):
         return base / '04_polish_racon' / 'racon.fasta'
     if stage == 'medaka':
         return base / '05_polish_medaka' / 'consensus.fasta'
-    if stage == 'hifiasm_ont_primary':
-        return base / '02_assembly_hifiasm_ont' / name
+    if stage == 'hifiasm_primary':
+        return base / 'assembly_stages' / '01b_hifiasm_ont' / name
     if stage == 'final_assembly':
         if name == 'assembly.fasta':
             return base / '02_assembly_flye' / name
@@ -3990,7 +4072,7 @@ def published_path(stage, name):
             return base / '02_assembly_hifiasm_ont' / name
     return base / 'assembly_stages' / stage / name
 
-assembler = 'hifiasm-ONT' if stage == 'hifiasm_ont_primary' else 'Flye'
+assembler = 'hifiasm_ont' if stage == 'hifiasm_primary' else 'Flye'
 if stage in ['purged', 'racon', 'medaka', 'final_assembly']:
     assembler = 'Flye'
 published = published_path(stage, fasta_path.name)
@@ -4015,7 +4097,7 @@ PY
 
 process MERGE_ASSEMBLY_OUTPUTS {
   label 'qc'
-  publishDir { "${workflow.projectDir}/manifests" }, mode: params.publishMode, overwrite: true
+  publishDir { "${workflow.projectDir}/manifests/runs/${params.run_tag}" }, mode: params.publishMode, overwrite: true
 
   input:
     path fragments
@@ -4053,6 +4135,90 @@ with tmp.open('w', newline='') as handle:
     writer.writeheader()
     writer.writerows(rows)
 tmp.replace(out)
+PY
+  """
+}
+
+process ASSEMBLY_CANDIDATE_COMPARISON {
+  tag { meta.id }
+  label 'qc'
+  publishDir { "${params.outdir}/${meta.id}" }, mode: params.publishMode, overwrite: true
+
+  input:
+    tuple val(meta), path(flye_qc), path(flye_mapping_qc), path(hifiasm_qc), path(hifiasm_mapping_qc)
+
+  output:
+    tuple val(meta), path("assembly_candidate_comparison.tsv"), emit: comparison
+
+  script:
+  """
+  set -euo pipefail
+  python3 - "${meta.id}" "${flye_qc}" "${flye_mapping_qc}" "${hifiasm_qc}" "${hifiasm_mapping_qc}" <<'PY' > assembly_candidate_comparison.tsv
+from pathlib import Path
+import csv
+import sys
+
+genome_id, flye_qc, flye_mapping_qc, hifiasm_qc, hifiasm_mapping_qc = sys.argv[1:6]
+
+def read_metric_value(path):
+    vals = {}
+    path = Path(path)
+    if not path.exists():
+        return vals
+    with path.open(newline='') as handle:
+        reader = csv.DictReader(handle, delimiter='\\t')
+        for row in reader:
+            metric = row.get('metric', '')
+            value = row.get('value', '')
+            if metric:
+                vals[metric] = value
+    return vals
+
+def read_one_row(path):
+    path = Path(path)
+    if not path.exists():
+        return {}
+    with path.open(newline='') as handle:
+        reader = csv.DictReader(handle, delimiter='\\t')
+        for row in reader:
+            return row
+    return {}
+
+flye_stats = read_metric_value(Path(flye_qc) / 'assembly_basic_stats.tsv')
+flye_map = read_one_row(Path(flye_mapping_qc) / f'{genome_id}_final_read_mapping_stats_raw.tsv')
+hifiasm_stats = read_one_row(Path(hifiasm_qc) / f'{genome_id}_hifiasm_primary_assembly_stage_stats_raw.tsv')
+hifiasm_map = read_one_row(Path(hifiasm_mapping_qc) / f'{genome_id}_final_read_mapping_stats_raw.tsv')
+
+rows = [
+    ('flye_final', 'Flye', flye_stats, flye_map),
+    ('hifiasm_primary', 'hifiasm_ont', hifiasm_stats, hifiasm_map),
+]
+fields = [
+    'genome_id', 'candidate', 'assembler', 'stage', 'is_final',
+    'n_contigs', 'total_bp', 'n50', 'largest_contig',
+    'mapping_rate_percent', 'aligned_query_bases_percent_of_input',
+    'aligned_query_bases_per_assembly_bp', 'mean_mapq_primary',
+]
+print('\\t'.join(fields))
+for candidate, assembler, stats, mapping in rows:
+    is_final = 'true' if candidate == 'flye_final' else 'false'
+    stage = 'final_assembly' if candidate == 'flye_final' else 'hifiasm_primary'
+    row = {
+        'genome_id': genome_id,
+        'candidate': candidate,
+        'assembler': assembler,
+        'stage': stage,
+        'is_final': is_final,
+        'n_contigs': stats.get('n_contigs', ''),
+        'total_bp': stats.get('total_bp', ''),
+        'n50': stats.get('n50', ''),
+        'largest_contig': stats.get('largest_contig', ''),
+        'mapping_rate_percent': mapping.get('mapping_rate_percent', ''),
+        'aligned_query_bases_percent_of_input': mapping.get('aligned_query_bases_percent_of_input', ''),
+        'aligned_query_bases_per_assembly_bp': mapping.get('aligned_query_bases_per_assembly_bp', ''),
+        'mean_mapq_primary': mapping.get('mean_mapq_primary', ''),
+    }
+    print('\\t'.join(row[f] for f in fields))
 PY
   """
 }
@@ -4105,7 +4271,7 @@ PY
 
 process MERGE_REPEAT_OUTPUTS {
   label 'repeat'
-  publishDir { "${workflow.projectDir}/manifests" }, mode: params.publishMode, overwrite: true
+  publishDir { "${workflow.projectDir}/manifests/runs/${params.run_tag}" }, mode: params.publishMode, overwrite: true
 
   input:
     path fragments
@@ -4197,7 +4363,7 @@ PY
 
 process MERGE_STRUCTURAL_OUTPUTS {
   label 'annot'
-  publishDir { "${workflow.projectDir}/manifests" }, mode: params.publishMode, overwrite: true
+  publishDir { "${workflow.projectDir}/manifests/runs/${params.run_tag}" }, mode: params.publishMode, overwrite: true
 
   input:
     path fragments
@@ -4306,6 +4472,7 @@ workflow ASSEMBLY {
     }
 
     def report_inputs = Channel.empty()
+    def racon_round_manifest_ch = Channel.empty()
 
     if(params.run_read_qc) {
       READ_QC()
@@ -4392,10 +4559,15 @@ workflow ASSEMBLY {
 
     if(params.run_hifiasm_ont) {
       HIFIASM_ONT_ASSEMBLE(GENOME_READS)
-      assembly_output_stage_ch = assembly_output_stage_ch.mix(HIFIASM_ONT_ASSEMBLE.out.primary_fasta.map { meta, asm -> tuple(meta, 'hifiasm_ont_primary', asm, false) })
+      assembly_output_stage_ch = assembly_output_stage_ch.mix(HIFIASM_ONT_ASSEMBLE.out.primary_fasta.map { meta, asm -> tuple(meta, 'hifiasm_primary', asm, false) })
+      assembly_evidence_manifest_ch = assembly_evidence_manifest_ch.mix(HIFIASM_ONT_ASSEMBLE.out.evidence_files.map { meta, files ->
+        def evidenceFiles = files instanceof List ? files : [files]
+        def manifest = evidenceFiles.find { it.name.endsWith('.artifacts.tsv') }
+        tuple(meta, manifest)
+      })
 
       def hifiasm_stage_ch = HIFIASM_ONT_ASSEMBLE.out.primary_fasta.map { meta, asm ->
-        tuple(meta, 'hifiasm_ont_primary', asm)
+        tuple(meta, 'hifiasm_primary', asm)
       }
 
       if(params.run_qc && params.run_assembly_stage_qc) {
@@ -4406,6 +4578,18 @@ workflow ASSEMBLY {
       if(params.run_qc && params.run_mapping_qc) {
         FINAL_READ_MAPPING_QC_HIFIASM(HIFIASM_ONT_ASSEMBLE.out.primary_fasta.join(GENOME_READS, by:0))
         report_inputs = report_inputs.mix(FINAL_READ_MAPPING_QC_HIFIASM.out.mapping_qc.map { meta, qcdir -> qcdir })
+      }
+
+      if(params.run_qc && params.run_assembly_stage_qc && params.run_mapping_qc) {
+        def comparison_ready = ASSEMBLY_QC_RUN.out.qc_out
+          .join(FINAL_READ_MAPPING_QC.out.mapping_qc, by:0)
+          .join(ASSEMBLY_STAGE_QC_HIFIASM.out.stage_qc.map { meta, stage, qcdir -> tuple(meta, qcdir) }, by:0)
+          .join(FINAL_READ_MAPPING_QC_HIFIASM.out.mapping_qc, by:0)
+          .map { meta, flye_qc, flye_mapping_qc, hifiasm_qc, hifiasm_mapping_qc ->
+            tuple(meta, flye_qc, flye_mapping_qc, hifiasm_qc, hifiasm_mapping_qc)
+          }
+        ASSEMBLY_CANDIDATE_COMPARISON(comparison_ready)
+        report_inputs = report_inputs.mix(ASSEMBLY_CANDIDATE_COMPARISON.out.comparison.map { meta, comparison -> comparison })
       }
     }
 

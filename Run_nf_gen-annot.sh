@@ -23,6 +23,7 @@ export NXF_FILE_CREATION_MODE=0755
 MODE="${MODE:-full}"
 ENTRY="${ENTRY:-FULL}"
 RESUME="${RESUME:-false}"
+CONCURRENT_RUN="${CONCURRENT_RUN:-false}"
 
 PROJECT_DIR="${PROJECT_DIR:-/scratch/vzf0010/gen_annot}"
 PROJECT_DIR="$(readlink -f "$PROJECT_DIR")"
@@ -32,23 +33,49 @@ export NXF_HOME="${NXF_HOME:-/scratch/vzf0010/.nextflow}"
 NXF_HOME="$(readlink -m "$NXF_HOME")"
 export NXF_HOME
 
-# Fresh runs get a new RUN_TAG by default.
-# Resume runs must explicitly reuse the original RUN_TAG.
+# Fresh runs get a new RUN_TAG by default. Concurrent parameterized runs should
+# set CONCURRENT_RUN=true and must provide RUN_TAG explicitly.
+if [[ "${CONCURRENT_RUN}" == "true" && -z "${RUN_TAG:-}" ]]; then
+  echo "ERROR: CONCURRENT_RUN=true requires explicit RUN_TAG" >&2
+  exit 2
+fi
+
 if [[ "${RESUME}" == "true" ]]; then
   : "${RUN_TAG:?RESUME=true requires RUN_TAG to be set to the original run tag}"
 else
-  RUN_TAG="${RUN_TAG:-$(date +%Y%m%d_%H%M%S)}"
+  RUN_TAG="${RUN_TAG:-$(date +%Y%m%d_%H%M%S)_${SLURM_JOB_ID:-local}}"
 fi
 
-export NXF_WORK="${NXF_WORK:-${PROJECT_DIR}/runs/${RUN_TAG}/nxf_work}"
-export NXF_TEMP="${NXF_TEMP:-${PROJECT_DIR}/runs/${RUN_TAG}/nxf_tmp}"
+RUN_ROOT="${PROJECT_DIR}/runs/${RUN_TAG}"
+RUN_LOG_DIR="${RUN_ROOT}/logs"
+
+if [[ -e "$RUN_ROOT" && "$RESUME" != "true" ]]; then
+  echo "ERROR: run directory already exists: $RUN_ROOT; set RESUME=true to reuse RUN_TAG=$RUN_TAG" >&2
+  exit 2
+fi
+if [[ "$RESUME" == "true" && ! -d "$RUN_ROOT" ]]; then
+  echo "ERROR: RESUME=true requested but run directory does not exist: $RUN_ROOT" >&2
+  exit 2
+fi
+
+export NXF_WORK="${NXF_WORK:-${RUN_ROOT}/work}"
+export NXF_TEMP="${NXF_TEMP:-${RUN_ROOT}/tmp}"
 
 NXF_WORK="$(readlink -m "$NXF_WORK")"
 NXF_TEMP="$(readlink -m "$NXF_TEMP")"
+RUN_ROOT="$(readlink -m "$RUN_ROOT")"
+RUN_LOG_DIR="$(readlink -m "$RUN_LOG_DIR")"
 
 export NXF_WORK
 export NXF_TEMP
-mkdir -p "$NXF_HOME" "$NXF_WORK" "$NXF_TEMP"
+mkdir -p "$NXF_HOME" "$NXF_WORK" "$NXF_TEMP" "$RUN_LOG_DIR"
+
+SLURM_ID="${SLURM_JOB_ID:-local}"
+STDOUT_LOG="${RUN_LOG_DIR}/${RUN_TAG}_${SLURM_ID}.stdout.log"
+STDERR_LOG="${RUN_LOG_DIR}/${RUN_TAG}_${SLURM_ID}.stderr.log"
+export NXF_LOG_FILE="${RUN_LOG_DIR}/.nextflow.log"
+exec > >(tee -a "$STDOUT_LOG")
+exec 2> >(tee -a "$STDERR_LOG" >&2)
 
 # General temp vars for tools that do not honor NXF_TEMP directly.
 export TMPDIR="$NXF_TEMP"
@@ -162,7 +189,7 @@ case "$MODE" in
     RUN_REPEAT="${RUN_REPEAT:-false}"
     RUN_ANNOTATION="${RUN_ANNOTATION:-false}"
     ;;
-  genome_build_only|zerene_build_only)
+  genome_build_only)
     RUN_ANNOTATION="${RUN_ANNOTATION:-false}"
     ;;
   annotation_prep)
@@ -347,6 +374,9 @@ fi
 NF_CMD=(
   "$NF_BIN" run "$MAIN_NF"
   -profile "$PROFILE"
+  -with-trace "${RUN_ROOT}/trace.txt"
+  -with-report "${RUN_ROOT}/report.html"
+  -with-timeline "${RUN_ROOT}/timeline.html"
 )
 
 if [[ -n "$CONFIG" ]]; then
@@ -379,6 +409,7 @@ fi
 [[ -n "$ANNOTATIONSHEET" ]] && NF_CMD+=( --annotationsheet "$ANNOTATIONSHEET" )
 [[ -n "$FUNCTIONAL_ANNOTATIONSHEET" ]] && NF_CMD+=( --functional_annotationsheet "$FUNCTIONAL_ANNOTATIONSHEET" )
 [[ -n "$OUTDIR"          ]] && NF_CMD+=( --outdir "$OUTDIR" )
+[[ -z "$OUTDIR"          ]] && NF_CMD+=( --outdir "${PROJECT_DIR}/results/${RUN_TAG}" )
 [[ -n "$ENTRY_GENOME_FASTA" ]] && NF_CMD+=( --entry_genome_fasta "$ENTRY_GENOME_FASTA" )
 [[ -n "$ENTRY_GENOME_ID"    ]] && NF_CMD+=( --entry_genome_id "$ENTRY_GENOME_ID" )
 [[ -n "$ENTRY_SPECIES"      ]] && NF_CMD+=( --entry_species "$ENTRY_SPECIES" )
@@ -445,7 +476,9 @@ fi
 echo "============================================================"
 echo "PROJECT_DIR=$PROJECT_DIR"
 echo "RUN_TAG=$RUN_TAG"
+echo "SLURM_JOB_ID=${SLURM_JOB_ID:-local}"
 echo "RESUME=$RESUME"
+echo "CONCURRENT_RUN=$CONCURRENT_RUN"
 echo "MODE=$MODE PROFILE=$PROFILE"
 echo "ENTRY=$ENTRY"
 echo "MAIN_NF=$MAIN_NF"
@@ -471,6 +504,8 @@ echo "ENTRY_GTF=${ENTRY_GTF:-<not set>}"
 echo "ENTRY_PROTEIN_FASTA=${ENTRY_PROTEIN_FASTA:-<not set>}"
 echo "ENTRY_CDS_FASTA=${ENTRY_CDS_FASTA:-<not set>}"
 echo "NXF_HOME=$NXF_HOME"
+echo "RUN_ROOT=$RUN_ROOT"
+echo "RUN_LOG_DIR=$RUN_LOG_DIR"
 echo "NXF_WORK=$NXF_WORK"
 echo "NXF_TEMP=$NXF_TEMP"
 echo "TMPDIR=$TMPDIR"
@@ -520,6 +555,56 @@ echo "Command:"
 printf '  %q' "${NF_CMD[@]}"
 echo
 echo "============================================================"
+
+GIT_COMMIT="$(git rev-parse HEAD 2>/dev/null || echo UNKNOWN)"
+GIT_STATUS="$(git status --short 2>/dev/null | sed ':a;N;$!ba;s/\n/; /g' || echo UNKNOWN)"
+LAUNCH_TS="$(date -Is)"
+HOSTNAME_VALUE="$(hostname)"
+export RUN_TAG MODE ENTRY RESUME CONCURRENT_RUN PROJECT_DIR NXF_HOME NXF_WORK NXF_TEMP PROFILE CONFIG
+export GENOMESHEET ANNOTATIONSHEET FUNCTIONAL_ANNOTATIONSHEET OUTDIR
+export ENTRY_GENOME_ID ENTRY_RUN_TAG ENTRY_ASSEMBLY_STAGE ENTRY_REPEAT_STAGE ENTRY_ANNOTATION_STAGE
+export ENTRY_ASSEMBLY_MANIFEST ENTRY_REPEAT_MANIFEST ENTRY_STRUCTURAL_MANIFEST ENTRY_GENOME_FASTA
+export ENTRY_GFF3 ENTRY_GTF ENTRY_PROTEIN_FASTA ENTRY_CDS_FASTA
+export POLISH_STRATEGY RACON_ROUNDS MEDAKA_MODEL MEDAKA_IMG
+export SLURM_JOB_ID="${SLURM_JOB_ID:-local}"
+{
+  printf 'field\tvalue\n'
+  printf 'run_tag\t%s\n' "$RUN_TAG"
+  printf 'slurm_job_id\t%s\n' "$SLURM_JOB_ID"
+  printf 'entry\t%s\n' "$ENTRY"
+  printf 'mode\t%s\n' "$MODE"
+  printf 'profile\t%s\n' "$PROFILE"
+  printf 'git_commit\t%s\n' "$GIT_COMMIT"
+  printf 'git_status\t%s\n' "$GIT_STATUS"
+  printf 'hostname\t%s\n' "$HOSTNAME_VALUE"
+  printf 'timestamp\t%s\n' "$LAUNCH_TS"
+  printf 'launch_command\t'
+  printf '%q ' "${NF_CMD[@]}"
+  printf '\n'
+} > "${RUN_ROOT}/launch_metadata.tsv"
+
+python3 - "${RUN_ROOT}/effective_params.json" "${NF_CMD[@]}" <<PY
+import json
+import os
+import sys
+
+keys = [
+    'RUN_TAG', 'SLURM_JOB_ID', 'MODE', 'ENTRY', 'RESUME', 'CONCURRENT_RUN',
+    'PROJECT_DIR', 'NXF_HOME', 'NXF_WORK', 'NXF_TEMP', 'PROFILE', 'CONFIG',
+    'GENOMESHEET', 'ANNOTATIONSHEET', 'FUNCTIONAL_ANNOTATIONSHEET', 'OUTDIR',
+    'ENTRY_GENOME_ID', 'ENTRY_RUN_TAG', 'ENTRY_ASSEMBLY_STAGE',
+    'ENTRY_REPEAT_STAGE', 'ENTRY_ANNOTATION_STAGE', 'ENTRY_ASSEMBLY_MANIFEST',
+    'ENTRY_REPEAT_MANIFEST', 'ENTRY_STRUCTURAL_MANIFEST', 'ENTRY_GENOME_FASTA',
+    'ENTRY_GFF3', 'ENTRY_GTF', 'ENTRY_PROTEIN_FASTA', 'ENTRY_CDS_FASTA',
+    'POLISH_STRATEGY', 'RACON_ROUNDS', 'MEDAKA_MODEL', 'MEDAKA_IMG',
+]
+data = {key: os.environ.get(key, '') for key in keys}
+data['effective_outdir'] = os.environ.get('OUTDIR') or os.path.join(os.environ['PROJECT_DIR'], 'results', os.environ['RUN_TAG'])
+data['launch_command'] = sys.argv[2:] if len(sys.argv) > 2 else []
+with open(sys.argv[1], 'w', encoding='utf-8') as handle:
+    json.dump(data, handle, indent=2, sort_keys=True)
+    handle.write('\\n')
+PY
 
 exec "${NF_CMD[@]}"
 

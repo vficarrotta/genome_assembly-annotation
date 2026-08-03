@@ -9,10 +9,25 @@ Use `ENTRY=<name>` with `Run_nf_gen-annot.sh`, or pass `-entry <name>` directly 
 Generated handoff manifests are written under the project-root `manifests/` directory:
 
 ```text
-manifests/assembly_outputs.tsv
-manifests/repeat_outputs.tsv
-manifests/structural_annotation_outputs.tsv
+manifests/runs/<run_tag>/assembly_outputs.tsv
+manifests/runs/<run_tag>/repeat_outputs.tsv
+manifests/runs/<run_tag>/structural_annotation_outputs.tsv
 ```
+
+Durable result outputs are namespaced by run:
+
+```text
+results/<run_tag>/<genome_id>/
+runs/<run_tag>/work/
+runs/<run_tag>/logs/
+runs/<run_tag>/trace.txt
+runs/<run_tag>/report.html
+runs/<run_tag>/timeline.html
+runs/<run_tag>/effective_params.json
+runs/<run_tag>/launch_metadata.tsv
+```
+
+Fresh wrapper launches generate `RUN_TAG=YYYYMMDD_HHMMSS_<SLURM_JOB_ID-or-local>` when `RUN_TAG` is omitted. For concurrent parameterized launches, set `CONCURRENT_RUN=true` and provide an explicit unique `RUN_TAG`. If `runs/<run_tag>/` already exists, the wrapper fails unless `RESUME=true`.
 
 Resolution precedence for downstream entries is:
 
@@ -22,7 +37,7 @@ explicit ENTRY_* path override
 > one unique is_final=true row
 ```
 
-Lookups fail on missing manifests, missing rows, duplicate/ambiguous rows, incomplete structural handoff sets, or nonexistent resolved paths.
+When `ENTRY_RUN_TAG` is supplied, downstream entries default to `manifests/runs/<ENTRY_RUN_TAG>/...`. When `ENTRY_RUN_TAG` is absent, downstream entries search `manifests/runs/*/...` and proceed only when the lookup resolves to exactly one matching final row. Lookups fail on missing manifests, missing rows, duplicate/ambiguous rows, incomplete structural handoff sets, or nonexistent resolved paths.
 
 ## FULL
 
@@ -30,13 +45,14 @@ Runs the current full pipeline behavior using existing manifests and run toggles
 
 Required inputs: existing `genomesheet`, `annotationsheet`, and functional manifest inputs as required by enabled branches.
 
-Primary outputs: existing `results/<genome_id>/` assembly, repeat, structural annotation, functional annotation, and `results/90_reports/` paths, plus generated handoff manifests.
+Primary outputs: existing `results/<run_tag>/<genome_id>/` assembly, repeat, structural annotation, functional annotation, and `results/<run_tag>/90_reports/` paths, plus generated handoff manifests.
 
 Examples:
 
 ```bash
 sbatch Run_nf_gen-annot.sh
-sbatch --export=ALL,ENTRY_GENOME_ID=<genome_id> Run_nf_gen-annot.sh
+sbatch --export=ALL,RUN_TAG=<run_tag>,ENTRY_GENOME_ID=<genome_id> Run_nf_gen-annot.sh
+sbatch --export=ALL,RUN_TAG=<run_tag>,RESUME=true Run_nf_gen-annot.sh
 ```
 
 ## READ_QC
@@ -48,13 +64,13 @@ Required inputs: `params.genomesheet` with `ont_pass_glob` values.
 Primary outputs:
 
 ```text
-results/<genome_id>/01_read_qc/
+results/<run_tag>/<genome_id>/01_read_qc/
 ```
 
 Example:
 
 ```bash
-sbatch --export=ALL,ENTRY=READ_QC,ENTRY_GENOME_ID=<genome_id> Run_nf_gen-annot.sh
+sbatch --export=ALL,RUN_TAG=<run_tag>,ENTRY=READ_QC,ENTRY_GENOME_ID=<genome_id> Run_nf_gen-annot.sh
 ```
 
 ## ASSEMBLY
@@ -62,6 +78,14 @@ sbatch --export=ALL,ENTRY=READ_QC,ENTRY_GENOME_ID=<genome_id> Run_nf_gen-annot.s
 Runs read input through Flye, optional purge_dups, configurable polishing, assembly QC, stage QC, and final read-mapping QC according to existing assembly toggles. Flye and hifiasm behavior is unchanged. `ENTRY_GENOME_ID` is optional; when set, only that genomesheet row is run.
 
 Required inputs: `params.genomesheet` with ONT reads and genome metadata.
+
+Assembly candidate controls:
+
+```text
+RUN_HIFIASM_ONT=true|false
+```
+
+`RUN_HIFIASM_ONT=true` is the branch default. hifiasm-ONT runs independently from the same ONT reads, is evaluated as a candidate, and is not passed through purge_dups, Racon, or Medaka. It does not replace the Flye-derived final assembly.
 
 Polishing controls:
 
@@ -77,22 +101,25 @@ Defaults preserve the existing behavior: `polish_strategy=racon_medaka`, `racon_
 Primary outputs:
 
 ```text
-results/<genome_id>/01_read_qc/
-results/<genome_id>/02_assembly_flye/
-results/<genome_id>/03_purge_dups/
-results/<genome_id>/04_polish_racon/
-results/<genome_id>/05_polish_medaka/
-results/<genome_id>/06_assembly_qc/
-results/<genome_id>/assembly_stages/
-manifests/assembly_outputs.tsv
+results/<run_tag>/<genome_id>/01_read_qc/
+results/<run_tag>/<genome_id>/02_assembly_flye/
+results/<run_tag>/<genome_id>/03_purge_dups/
+results/<run_tag>/<genome_id>/04_polish_racon/
+results/<run_tag>/<genome_id>/05_polish_medaka/
+results/<run_tag>/<genome_id>/06_assembly_qc/
+results/<run_tag>/<genome_id>/assembly_stages/
+results/<run_tag>/<genome_id>/assembly_stages/01b_hifiasm_ont/
+results/<run_tag>/<genome_id>/assembly_candidate_comparison.tsv
+manifests/runs/<run_tag>/assembly_outputs.tsv
 ```
 
 Examples:
 
 ```bash
-sbatch --export=ALL,ENTRY=ASSEMBLY,ENTRY_GENOME_ID=<genome_id> Run_nf_gen-annot.sh
-sbatch --export=ALL,ENTRY=ASSEMBLY,ENTRY_GENOME_ID=<genome_id>,POLISH_STRATEGY=medaka_only,MEDAKA_MODEL=auto Run_nf_gen-annot.sh
-sbatch --export=ALL,ENTRY=ASSEMBLY,ENTRY_GENOME_ID=<genome_id>,POLISH_STRATEGY=racon_only,RACON_ROUNDS=2 Run_nf_gen-annot.sh
+sbatch --export=ALL,RUN_TAG=<run_tag>,ENTRY=ASSEMBLY,ENTRY_GENOME_ID=<genome_id> Run_nf_gen-annot.sh
+sbatch --export=ALL,RUN_TAG=<run_tag>,ENTRY=ASSEMBLY,ENTRY_GENOME_ID=<genome_id>,RUN_HIFIASM_ONT=false Run_nf_gen-annot.sh
+sbatch --export=ALL,RUN_TAG=<run_tag>,CONCURRENT_RUN=true,ENTRY=ASSEMBLY,ENTRY_GENOME_ID=<genome_id>,POLISH_STRATEGY=medaka_only,MEDAKA_MODEL=auto Run_nf_gen-annot.sh
+sbatch --export=ALL,RUN_TAG=<run_tag>,CONCURRENT_RUN=true,ENTRY=ASSEMBLY,ENTRY_GENOME_ID=<genome_id>,POLISH_STRATEGY=racon_only,RACON_ROUNDS=2 Run_nf_gen-annot.sh
 ```
 
 ## ASSEMBLY_QC
@@ -117,16 +144,16 @@ ENTRY_ASSEMBLY_STAGE=<stage>
 Primary outputs:
 
 ```text
-results/<genome_id>/06_assembly_qc/
-results/<genome_id>/assembly_stages/05_assembly_qc/
-results/<genome_id>/assembly_stages/06_mapping_qc/
+results/<run_tag>/<genome_id>/06_assembly_qc/
+results/<run_tag>/<genome_id>/assembly_stages/05_assembly_qc/
+results/<run_tag>/<genome_id>/assembly_stages/06_mapping_qc/
 ```
 
 Examples:
 
 ```bash
-sbatch --export=ALL,ENTRY=ASSEMBLY_QC,ENTRY_GENOME_ID=<genome_id>,ENTRY_ASSEMBLY_STAGE=final_assembly Run_nf_gen-annot.sh
-sbatch --export=ALL,ENTRY=ASSEMBLY_QC,ENTRY_GENOME_ID=<genome_id>,ENTRY_GENOME_FASTA=/path/to/final_assembly.fasta Run_nf_gen-annot.sh
+sbatch --export=ALL,RUN_TAG=<qc_run_tag>,ENTRY=ASSEMBLY_QC,ENTRY_GENOME_ID=<genome_id>,ENTRY_RUN_TAG=<assembly_run_tag>,ENTRY_ASSEMBLY_STAGE=final_assembly Run_nf_gen-annot.sh
+sbatch --export=ALL,RUN_TAG=<qc_run_tag>,ENTRY=ASSEMBLY_QC,ENTRY_GENOME_ID=<genome_id>,ENTRY_GENOME_FASTA=/path/to/final_assembly.fasta Run_nf_gen-annot.sh
 ```
 
 ## REPEAT_ANNOTATION
@@ -138,15 +165,15 @@ Inputs use the same resolution controls as `ASSEMBLY_QC`: explicit `ENTRY_GENOME
 Primary outputs:
 
 ```text
-results/<genome_id>/07_edta/
-results/<genome_id>/08_repeatmasker/
-manifests/repeat_outputs.tsv
+results/<run_tag>/<genome_id>/07_edta/
+results/<run_tag>/<genome_id>/08_repeatmasker/
+manifests/runs/<run_tag>/repeat_outputs.tsv
 ```
 
 Example:
 
 ```bash
-sbatch --export=ALL,ENTRY=REPEAT_ANNOTATION,ENTRY_GENOME_ID=<genome_id>,ENTRY_ASSEMBLY_STAGE=final_assembly Run_nf_gen-annot.sh
+sbatch --export=ALL,RUN_TAG=<repeat_run_tag>,ENTRY=REPEAT_ANNOTATION,ENTRY_GENOME_ID=<genome_id>,ENTRY_RUN_TAG=<assembly_run_tag>,ENTRY_ASSEMBLY_STAGE=final_assembly Run_nf_gen-annot.sh
 ```
 
 ## STRUCTURAL_ANNOTATION
@@ -171,14 +198,14 @@ ENTRY_REPEAT_STAGE=<stage>
 Primary outputs:
 
 ```text
-results/<genome_id>/20_annotation/
-manifests/structural_annotation_outputs.tsv
+results/<run_tag>/<genome_id>/20_annotation/
+manifests/runs/<run_tag>/structural_annotation_outputs.tsv
 ```
 
 Example:
 
 ```bash
-sbatch --export=ALL,ENTRY=STRUCTURAL_ANNOTATION,ENTRY_GENOME_ID=<genome_id>,ENTRY_REPEAT_STAGE=repeatmasker_softmasked Run_nf_gen-annot.sh
+sbatch --export=ALL,RUN_TAG=<annotation_run_tag>,ENTRY=STRUCTURAL_ANNOTATION,ENTRY_GENOME_ID=<genome_id>,ENTRY_RUN_TAG=<repeat_run_tag>,ENTRY_REPEAT_STAGE=repeatmasker_softmasked Run_nf_gen-annot.sh
 ```
 
 ## FUNCTIONAL_ANNOTATION
@@ -213,6 +240,6 @@ results/80_functional_annotation/
 Examples:
 
 ```bash
-sbatch --export=ALL,ENTRY=FUNCTIONAL_ANNOTATION,ENTRY_GENOME_ID=<genome_id>,ENTRY_ANNOTATION_STAGE=braker3,RUN_FUNCTIONAL_PHASE1=false,RUN_FUNCTIONAL_EGGNOG=true Run_nf_gen-annot.sh
-sbatch --export=ALL,ENTRY=FUNCTIONAL_ANNOTATION,RUN_FUNCTIONAL_PHASE1=true Run_nf_gen-annot.sh
+sbatch --export=ALL,RUN_TAG=<functional_run_tag>,ENTRY=FUNCTIONAL_ANNOTATION,ENTRY_GENOME_ID=<genome_id>,ENTRY_RUN_TAG=<annotation_run_tag>,ENTRY_ANNOTATION_STAGE=braker3,RUN_FUNCTIONAL_PHASE1=false,RUN_FUNCTIONAL_EGGNOG=true Run_nf_gen-annot.sh
+sbatch --export=ALL,RUN_TAG=<functional_run_tag>,ENTRY=FUNCTIONAL_ANNOTATION,RUN_FUNCTIONAL_PHASE1=true Run_nf_gen-annot.sh
 ```
