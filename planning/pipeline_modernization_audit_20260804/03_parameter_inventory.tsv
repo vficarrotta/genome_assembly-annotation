@@ -1,0 +1,91 @@
+parameter	defined_in	default	used_in	current_semantics	proposed_semantics	backward_compatibility_concern
+genomesheet	main.nf; nextflow.config	manifests/genomesheet.tsv or /scratch/vzf0010/gen_annot/manifests/genomesheet.tsv	GENOME_READS; READ_QC; ASSEMBLY	Genome/read manifest with ONT read globs	Keep; possibly add optional columns without breaking existing schema	Existing manifests must continue to parse
+annotationsheet	main.nf; nextflow.config	manifests/annotationsheet.tsv or /scratch/vzf0010/gen_annot/manifests/annotationsheet.tsv	ANNO_META; structural annotation	Annotation evidence manifest	Keep for evidence; consider backend-neutral evidence_manifest alias	Schema currently sparse vs code expectations
+functional_annotationsheet	main.nf; nextflow.config	manifests/functional_annotation.tsv	FUNCTIONAL_ANNOTATION	Functional input manifest with structural products and dsx paths	Keep; allow generated backend manifest conversion	Existing functional runs depend on current columns
+run_tag	main.nf; nextflow.config; wrapper	RUN_TAG env or unknown_run; wrapper generated tag	Output scoping; manifests; reports	Runtime namespace	Keep unchanged	Changing breaks resume and result paths
+outdir	main.nf; nextflow.config; wrapper	results/<run_tag> or /scratch/.../results/<run_tag>	All publishDir calls	Durable output root	Keep results/<run_tag>	Existing outputs and manifests store durable paths
+publishMode	main.nf; nextflow.config	copy	publishDir calls	Publish mode	Keep default copy except BRAKER3 symlink if intentionally retained	Changing mode affects storage and symlink assumptions
+run_read_qc	main.nf; nextflow.config	true	READ_QC; ASSEMBLY	Enable read QC	Keep	None if default unchanged
+run_assembly	main.nf; nextflow.config	true	FULL; ASSEMBLY	Enable assembly branch	Keep	ENTRY ASSEMBLY requires true
+run_purge_dups	main.nf; nextflow.config	true	ASSEMBLY	Enable purge_dups after Flye	Keep default true	Disabling changes final assembly semantics
+run_polish	main.nf; nextflow.config	true	ASSEMBLY	Enable polishing strategy if not none	Keep	None
+run_qc	main.nf; nextflow.config	true	ASSEMBLY; QC	Enable assembly QC	Keep comprehensive QC default	Comparison requires QC outputs
+run_assembly_stage_qc	main.nf; nextflow.config	true	ASSEMBLY	Enable per-stage QC	Keep	Comparison requires hifiasm/flye stage stats
+run_mapping_qc	main.nf; nextflow.config	true	ASSEMBLY; ASSEMBLY_QC	Enable read mapping QC	Keep	Comparison and MultiQC expect mapping stats
+retain_assembly_evidence	main.nf; nextflow.config	true	Assembly processes	Publish assembly stage evidence	Keep	Disabling hides provenance; default should stay true
+run_repeat	main.nf; nextflow.config	true	FULL	Enable EDTA/RepeatMasker	Keep	Downstream structural annotation expects masked genome if repeat enabled
+run_annotation	main.nf; nextflow.config	false in main.nf; true in config	FULL	Enable structural branch	Clarify default precedence; keep config behavior	Conflicting defaults between main and config can confuse users
+run_isoseq_evidence	main.nf; nextflow.config	true	STRUCTURAL_ANNOTATION_FROM_GENOME	Enable Iso-Seq evidence prep	Keep backend-independent evidence	None
+run_rnaseq_evidence	main.nf; nextflow.config	true	STRUCTURAL_ANNOTATION_FROM_GENOME	Enable RNA-seq evidence prep	Keep backend-independent evidence	Required for BRAKER3/BRAKER4 BAM evidence
+run_protein_evidence	main.nf; nextflow.config	false in main; true in config	MINIPROT branch	Enable miniprot evidence from annotationsheet protein rows	Keep; maybe separate from backend protein DB	Conflicting defaults
+run_braker3	main.nf; nextflow.config	true	BRAKER3_RUN	Enable BRAKER3 backend	Deprecate to annotation_backend or run_braker3 legacy alias	Must keep old wrapper env `RUN_BRAKER3`
+run_pasa	main.nf; nextflow.config	false	Wrapper/config only	Placeholder	Leave until implemented or remove after deprecation	No current process
+run_multiqc	main.nf; nextflow.config	true	FULL	Enable MultiQC	Keep	Report input contracts fragile
+run_hifiasm_ont	main.nf; nextflow.config	true	ASSEMBLY	Hifiasm experimental candidate toggle	Keep candidate toggle; wrapper maps RUN_HIFIASM_ONT	Must not become final
+run_functional_annotation	main.nf; nextflow.config	false	FULL	Enable functional entry from FULL	Keep	None
+run_functional_phase1	main.nf; nextflow.config	true	FUNCTIONAL_ANNOTATION	Manifest audit/stats	Keep	None
+run_functional_eggnog	main.nf; nextflow.config	false	FUNCTIONAL_ANNOTATION	Run EggNOG	Keep; run per backend when selected	Old outputs expected
+run_functional_phase2_summary	main.nf; nextflow.config	true	FUNCTIONAL_ANNOTATION	Summarize EggNOG/dsx	Keep but make dsx optional	Current summary assumes dsx audit
+run_functional_phase3_summary	main.nf; nextflow.config	false	FUNCTIONAL_ANNOTATION	Final functional report	Keep; backend-aware	One canonical input assumption
+busco_lineage	main.nf; nextflow.config	insecta_odb10	ASSEMBLY_QC_RUN	BUSCO lineage	Keep	None
+flye_genome_size	main.nf; nextflow.config	null	ASSEMBLE_FLYE	Optional Flye genome size override	Keep	None
+polish_strategy	main.nf; nextflow.config	racon_medaka	ASSEMBLY; manifests	One of racon_medaka, medaka_only, racon_only, none	Add canonical values medaka, racon_medaka, racon, dorado, none; keep medaka_only and racon_only aliases	Old commands and assembly comparison scripts use medaka_only/racon_only
+medaka_model	main.nf; nextflow.config	auto	POLISH_MEDAKA	Auto or explicit Medaka model	Keep; record in model provenance	None
+racon_rounds	main.nf; nextflow.config	1	POLISH_RACON	Non-negative Racon rounds	Default should become 0 or unused when Medaka default bypasses Racon; keep for legacy	Old racon comparison requires 1 and 2 rounds
+threads_default	main.nf; nextflow.config	16	Not broadly used	Default thread param	Keep or remove if unused after audit	Low
+use_fastq_fail	main.nf; nextflow.config	false	GENOME_READS likely	readList fail/read glob behavior	Keep	Needs exact code review before change
+annotation_mode	main.nf; nextflow.config	evidence_prep in main; evidence_plus_optional_prediction in config	Mostly wrapper/config	Annotation mode label	Replace/augment with annotation_backend controls	Conflicting defaults
+smoke	main.nf; nextflow.config	false	EDTA_REPEAT	EDTA smoke mode	Keep for validation	None
+smoke_sleep	main.nf; nextflow.config	5	EDTA_REPEAT	Smoke sleep seconds	Keep	None
+edta_img	main.nf; nextflow.config	empty in main; EDTA SIF in config	EDTA_REPEAT	EDTA container image	Keep	Host path hardcoded
+edta_phase	main.nf; nextflow.config	all	EDTA_REPEAT	EDTA phase A/B/all	Keep	None
+edta_sensitive	main.nf; nextflow.config	0	EDTA_REPEAT	EDTA sensitive flag	Keep	None
+edta_overwrite	main.nf; nextflow.config	0	EDTA_REPEAT	EDTA overwrite flag	Keep	None
+flye_bin	main.nf; nextflow.config	empty in main; /home/.../flye in config	ASSEMBLE_FLYE	Executable path	Keep but make profile/env portable	Host path hardcoded
+hifiasm_bin	main.nf; nextflow.config	empty in main; /home/.../hifiasm in config	HIFIASM_ONT_ASSEMBLE	Executable path	Keep but make profile/env portable	Host path hardcoded
+hifiasm_extra_args	main.nf; nextflow.config	--ont	HIFIASM_ONT_ASSEMBLE	Extra hifiasm args	Keep	None
+multiqc_bin	main.nf; nextflow.config	empty in main; /home/.../multiqc in config	MULTIQC_REPORT	Executable path	Keep but add preflight	Host path hardcoded
+medaka_img	main.nf; nextflow.config	empty in main; medaka_v2.2.0.sif in config	POLISH_MEDAKA	Medaka Singularity image	Upgrade planned to Medaka 2.2.2 image param	Path/version mismatch risk; preserve explicit old image reproducibility
+star_bin	main.nf; nextflow.config	STAR	STAR_INDEX; STAR_ALIGN_RNASEQ	STAR executable	Keep	Module behavior
+star_index_overhang	main.nf; nextflow.config	149	Config only?	STAR overhang intended	Use if adding parameter to STAR index	Currently not used in command
+stringtie_bin	main.nf; nextflow.config	stringtie	StringTie processes	StringTie executable	Keep	None
+gffread_bin	main.nf; nextflow.config	gffread	StringTie merge processes	gffread executable	Keep	None
+miniprot_bin	main.nf; nextflow.config	miniprot or /home/.../miniprot	MINIPROT_ALIGN_PROTEINS	Miniprot executable	Keep	Host path hardcoded
+braker_img	main.nf; nextflow.config	braker3 image path	BRAKER3_RUN	BRAKER3 container	Keep for legacy BRAKER3; add braker4-specific params	Host path and backend-specific name
+braker_use_container	main.nf; nextflow.config	true	BRAKER3_RUN	Use Singularity vs modules	Keep for BRAKER3; separate from BRAKER4 execution mode	Module path noted broken in config
+augustus_config_src	main.nf; nextflow.config	/scratch/.../resources/braker3/augustus/config	BRAKER3_RUN	AUGUSTUS config copy source	Backend-specific; add generic/braker4 config	Host path and braker3 naming
+protein_db_faa	main.nf; nextflow.config	/scratch/.../orthodb_lepidoptera.faa	BRAKER3_RUN; MINIPROT context	Optional protein database	Keep; clarify backend use	Single global protein DB may not fit all backends
+functional_python	main.nf; nextflow.config	/home/.../functional_annotation/bin/python	functional processes	Python interpreter	Keep but profile portable	Host path hardcoded
+functional_seqkit_bin	main.nf; nextflow.config	seqkit	FUNCTIONAL_FASTA_STATS	seqkit executable	Keep	None
+functional_fail_on_missing	main.nf; nextflow.config	true	FUNCTIONAL_MANIFEST_AUDIT	Path validation strictness	Keep	None
+functional_species_include	main.nf; nextflow.config	empty	FUNCTIONAL_ANNOTATION	Functional row selection by species or assembly_name	Extend to backend id/stage selection	Old behavior should remain
+functional_eggnog_env	main.nf; nextflow.config	/home/.../eggnog-venv	FUNCTIONAL_EGGNOG_ANNOTATE	Activation environment	Prefer explicit executable/container; keep as legacy	Direct `source` assumption
+functional_eggnog_bin	main.nf; nextflow.config	/home/.../emapper.py	FUNCTIONAL_EGGNOG_ANNOTATE	EggNOG executable	Keep	Host path hardcoded
+functional_eggnog_data_dir	main.nf; nextflow.config	/scratch/vzf0010/eggnog_db	FUNCTIONAL_EGGNOG_ANNOTATE	EggNOG data dir	Keep	Host path hardcoded
+functional_eggnog_dmnd_db	main.nf; nextflow.config	/scratch/vzf0010/eggnog_db/eggnog_proteins.dmnd	FUNCTIONAL_EGGNOG_ANNOTATE	Diamond DB	Keep	Host path hardcoded
+functional_eggnog_extra_args	main.nf; nextflow.config	empty	FUNCTIONAL_EGGNOG_ANNOTATE	Extra EggNOG args	Keep	None
+functional_eggnog_subset_ids	main.nf; nextflow.config	empty	FUNCTIONAL_EGGNOG_ANNOTATE	Subset smoke IDs	Keep	None
+functional_dsx_ids	main.nf; nextflow.config	empty	Functional dsx audit/report	Target dsx IDs	Make optional/non-Zerene generic	Generic genomes may not have dsx targets
+functional_require_dsx_propagation	main.nf; nextflow.config	true	Functional dsx audit/report	Fail if dsx not propagated	Make optional by backend/species	Generic runs can fail unnecessarily
+functional_phase3_species	main.nf; nextflow.config	empty	FUNCTIONAL_PHASE3_REPORT	Phase3 row selection	Extend to backend selection	None
+functional_phase3_*	main.nf; nextflow.config	params.outdir/80_functional_annotation/...	FUNCTIONAL_PHASE3_REPORT	Existing phase 1/2 file paths	Keep but backend-aware	Single run/track assumptions
+entry_genome_fasta	main.nf; nextflow.config	empty	Named later-stage entries	Explicit FASTA override	Keep highest precedence	None
+entry_genome_id	main.nf; nextflow.config	empty	Entry filters and manifest resolution	Genome selector	Keep	None
+entry_species	main.nf; nextflow.config	entry_species	Explicit handoff metadata	Species fallback	Keep	None
+entry_genome_size	main.nf; nextflow.config	empty	Explicit handoff metadata	Genome size fallback	Keep	None
+entry_sex	main.nf; nextflow.config	unknown	Explicit handoff metadata	Sex fallback	Keep	None
+entry_run_tag	main.nf; nextflow.config	empty	Handoff resolution	Run selector for upstream manifests	Keep	None
+entry_assembly_stage	main.nf; nextflow.config	empty	Assembly handoff resolution	Stage selector	Keep; add aliases if stage names evolve	Stage renames can break lookups
+entry_repeat_stage	main.nf; nextflow.config	empty	Repeat handoff resolution	Stage selector	Keep	None
+entry_annotation_stage	main.nf; nextflow.config	empty	Structural handoff resolution	Stage selector currently braker3	Extend to liftoff,egapx,braker4,reconciled	Old braker3 lookups must remain
+entry_assembly_manifest	main.nf; nextflow.config	empty	Handoff resolution	Explicit manifest override	Keep highest precedence	None
+entry_repeat_manifest	main.nf; nextflow.config	empty	Handoff resolution	Explicit manifest override	Keep	None
+entry_structural_manifest	main.nf; nextflow.config	empty	Handoff resolution	Explicit structural manifest override	Keep; maybe point to backend manifest	None
+entry_gff3	main.nf; nextflow.config	empty	FUNCTIONAL_ANNOTATION	Explicit GFF3 override	Keep highest precedence	None
+entry_gtf	main.nf; nextflow.config	empty	FUNCTIONAL_ANNOTATION	Explicit GTF override	Keep	None
+entry_protein_fasta	main.nf; nextflow.config	empty	FUNCTIONAL_ANNOTATION	Explicit protein FASTA override	Keep	None
+entry_cds_fasta	main.nf; nextflow.config	empty	FUNCTIONAL_ANNOTATION	Explicit CDS FASTA override	Keep	None
+ENTRY/ENTRY_*	Run_nf_gen-annot.sh	FULL or empty	Wrapper command construction	Uppercase launcher controls	Keep; add backend-specific uppercase mappings	Old launch commands must continue
+RUN_TAG/RESUME/RESUME_SESSION_ID	Run_nf_gen-annot.sh	generated; false; empty	Wrapper runtime scoping	Concurrency-safe run and resume controls	Keep	Essential for current running tests
+CONCURRENT_RUN	Run_nf_gen-annot.sh	false	Wrapper preflight	Require explicit RUN_TAG for concurrent parameterized runs	Keep	None
+MODE	Run_nf_gen-annot.sh	full	Wrapper presets	Legacy launch presets	Keep; add modes carefully	README still mentions old zerene_build_only while wrapper uses genome_build_only
