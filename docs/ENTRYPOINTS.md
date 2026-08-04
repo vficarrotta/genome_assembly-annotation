@@ -19,6 +19,7 @@ Durable result outputs are namespaced by run:
 ```text
 results/<run_tag>/<genome_id>/
 runs/<run_tag>/work/
+runs/<run_tag>/.nextflow/
 runs/<run_tag>/logs/
 runs/<run_tag>/trace.txt
 runs/<run_tag>/report.html
@@ -28,6 +29,17 @@ runs/<run_tag>/launch_metadata.tsv
 ```
 
 Fresh wrapper launches generate `RUN_TAG=YYYYMMDD_HHMMSS_<SLURM_JOB_ID-or-local>` when `RUN_TAG` is omitted. For concurrent parameterized launches, set `CONCURRENT_RUN=true` and provide an explicit unique `RUN_TAG`. If `runs/<run_tag>/` already exists, the wrapper fails unless `RESUME=true`.
+
+The wrapper keeps `NXF_HOME` shared, but isolates Nextflow session caches per run by exporting:
+
+```text
+NXF_CACHE_DIR=runs/<run_tag>/.nextflow
+NXF_WORK=runs/<run_tag>/work
+```
+
+`RESUME=true,RUN_TAG=<run_tag>` reuses the same run-specific cache and work directory. `RESUME_SESSION_ID=<session_id>` can be supplied to invoke `-resume <session_id>` explicitly. Runs created before this cache isolation used the shared launch-directory `.nextflow/cache`; treat those as legacy and do not resume them through the new per-run cache unless an explicit legacy session ID is supplied and the operator has verified the intended session.
+
+Each launcher also creates a nonblocking controller lock at `runs/<run_tag>/controller.lock/`. A second launcher using the same `RUN_TAG` exits with an error while the lock is held.
 
 Resolution precedence for downstream entries is:
 
@@ -53,6 +65,7 @@ Examples:
 sbatch Run_nf_gen-annot.sh
 sbatch --export=ALL,RUN_TAG=<run_tag>,ENTRY_GENOME_ID=<genome_id> Run_nf_gen-annot.sh
 sbatch --export=ALL,RUN_TAG=<run_tag>,RESUME=true Run_nf_gen-annot.sh
+sbatch --export=ALL,RUN_TAG=<run_tag>,RESUME=true,RESUME_SESSION_ID=<session_id> Run_nf_gen-annot.sh
 ```
 
 ## READ_QC

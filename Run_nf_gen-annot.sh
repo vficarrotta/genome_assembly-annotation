@@ -24,6 +24,7 @@ MODE="${MODE:-full}"
 ENTRY="${ENTRY:-FULL}"
 RESUME="${RESUME:-false}"
 CONCURRENT_RUN="${CONCURRENT_RUN:-false}"
+RESUME_SESSION_ID="${RESUME_SESSION_ID:-}"
 
 PROJECT_DIR="${PROJECT_DIR:-/scratch/vzf0010/gen_annot}"
 PROJECT_DIR="$(readlink -f "$PROJECT_DIR")"
@@ -58,17 +59,39 @@ if [[ "$RESUME" == "true" && ! -d "$RUN_ROOT" ]]; then
   exit 2
 fi
 
-export NXF_WORK="${NXF_WORK:-${RUN_ROOT}/work}"
+export NXF_WORK="${RUN_ROOT}/work"
 export NXF_TEMP="${NXF_TEMP:-${RUN_ROOT}/tmp}"
 
 NXF_WORK="$(readlink -m "$NXF_WORK")"
 NXF_TEMP="$(readlink -m "$NXF_TEMP")"
 RUN_ROOT="$(readlink -m "$RUN_ROOT")"
 RUN_LOG_DIR="$(readlink -m "$RUN_LOG_DIR")"
+export NXF_CACHE_DIR="${RUN_ROOT}/.nextflow"
+NXF_CACHE_DIR="$(readlink -m "$NXF_CACHE_DIR")"
+CONTROLLER_LOCK_DIR="${RUN_ROOT}/controller.lock"
+CONTROLLER_LOCK_DIR="$(readlink -m "$CONTROLLER_LOCK_DIR")"
 
 export NXF_WORK
 export NXF_TEMP
-mkdir -p "$NXF_HOME" "$NXF_WORK" "$NXF_TEMP" "$RUN_LOG_DIR"
+export NXF_CACHE_DIR
+mkdir -p "$NXF_HOME" "$RUN_ROOT" "$NXF_WORK" "$NXF_TEMP" "$NXF_CACHE_DIR" "$RUN_LOG_DIR"
+
+if ! mkdir "$CONTROLLER_LOCK_DIR" 2>/dev/null; then
+  echo "ERROR: another launcher is already using RUN_TAG=$RUN_TAG" >&2
+  echo "ERROR: controller lock exists: $CONTROLLER_LOCK_DIR" >&2
+  exit 2
+fi
+trap 'rm -f "$CONTROLLER_LOCK_DIR/owner.tsv" 2>/dev/null || true; rmdir "$CONTROLLER_LOCK_DIR" 2>/dev/null || true' EXIT
+{
+  printf 'field\tvalue\n'
+  printf 'run_tag\t%s\n' "$RUN_TAG"
+  printf 'pid\t%s\n' "$$"
+  printf 'hostname\t%s\n' "$(hostname)"
+  printf 'slurm_job_id\t%s\n' "${SLURM_JOB_ID:-local}"
+  printf 'timestamp\t%s\n' "$(date -Is)"
+  printf 'nxf_cache_dir\t%s\n' "$NXF_CACHE_DIR"
+  printf 'nxf_work\t%s\n' "$NXF_WORK"
+} > "$CONTROLLER_LOCK_DIR/owner.tsv"
 
 SLURM_ID="${SLURM_JOB_ID:-local}"
 STDOUT_LOG="${RUN_LOG_DIR}/${RUN_TAG}_${SLURM_ID}.stdout.log"
@@ -470,7 +493,11 @@ if [[ "$ENTRY" != "FULL" ]]; then
 fi
 
 if [[ "$RESUME" == "true" ]]; then
-  NF_CMD+=( -resume )
+  if [[ -n "$RESUME_SESSION_ID" ]]; then
+    NF_CMD+=( -resume "$RESUME_SESSION_ID" )
+  else
+    NF_CMD+=( -resume )
+  fi
 fi
 
 echo "============================================================"
@@ -478,6 +505,7 @@ echo "PROJECT_DIR=$PROJECT_DIR"
 echo "RUN_TAG=$RUN_TAG"
 echo "SLURM_JOB_ID=${SLURM_JOB_ID:-local}"
 echo "RESUME=$RESUME"
+echo "RESUME_SESSION_ID=${RESUME_SESSION_ID:-<not set>}"
 echo "CONCURRENT_RUN=$CONCURRENT_RUN"
 echo "MODE=$MODE PROFILE=$PROFILE"
 echo "ENTRY=$ENTRY"
@@ -504,8 +532,10 @@ echo "ENTRY_GTF=${ENTRY_GTF:-<not set>}"
 echo "ENTRY_PROTEIN_FASTA=${ENTRY_PROTEIN_FASTA:-<not set>}"
 echo "ENTRY_CDS_FASTA=${ENTRY_CDS_FASTA:-<not set>}"
 echo "NXF_HOME=$NXF_HOME"
+echo "NXF_CACHE_DIR=$NXF_CACHE_DIR"
 echo "RUN_ROOT=$RUN_ROOT"
 echo "RUN_LOG_DIR=$RUN_LOG_DIR"
+echo "CONTROLLER_LOCK_DIR=$CONTROLLER_LOCK_DIR"
 echo "NXF_WORK=$NXF_WORK"
 echo "NXF_TEMP=$NXF_TEMP"
 echo "TMPDIR=$TMPDIR"
@@ -560,7 +590,8 @@ GIT_COMMIT="$(git rev-parse HEAD 2>/dev/null || echo UNKNOWN)"
 GIT_STATUS="$(git status --short 2>/dev/null | sed ':a;N;$!ba;s/\n/; /g' || echo UNKNOWN)"
 LAUNCH_TS="$(date -Is)"
 HOSTNAME_VALUE="$(hostname)"
-export RUN_TAG MODE ENTRY RESUME CONCURRENT_RUN PROJECT_DIR NXF_HOME NXF_WORK NXF_TEMP PROFILE CONFIG
+export RUN_TAG MODE ENTRY RESUME RESUME_SESSION_ID CONCURRENT_RUN PROJECT_DIR NXF_HOME NXF_CACHE_DIR NXF_WORK NXF_TEMP PROFILE CONFIG
+export CONTROLLER_LOCK_DIR
 export GENOMESHEET ANNOTATIONSHEET FUNCTIONAL_ANNOTATIONSHEET OUTDIR
 export ENTRY_GENOME_ID ENTRY_RUN_TAG ENTRY_ASSEMBLY_STAGE ENTRY_REPEAT_STAGE ENTRY_ANNOTATION_STAGE
 export ENTRY_ASSEMBLY_MANIFEST ENTRY_REPEAT_MANIFEST ENTRY_STRUCTURAL_MANIFEST ENTRY_GENOME_FASTA
@@ -571,6 +602,8 @@ export SLURM_JOB_ID="${SLURM_JOB_ID:-local}"
   printf 'field\tvalue\n'
   printf 'run_tag\t%s\n' "$RUN_TAG"
   printf 'slurm_job_id\t%s\n' "$SLURM_JOB_ID"
+  printf 'resume\t%s\n' "$RESUME"
+  printf 'resume_session_id\t%s\n' "${RESUME_SESSION_ID:-}"
   printf 'entry\t%s\n' "$ENTRY"
   printf 'mode\t%s\n' "$MODE"
   printf 'profile\t%s\n' "$PROFILE"
@@ -578,6 +611,10 @@ export SLURM_JOB_ID="${SLURM_JOB_ID:-local}"
   printf 'git_status\t%s\n' "$GIT_STATUS"
   printf 'hostname\t%s\n' "$HOSTNAME_VALUE"
   printf 'timestamp\t%s\n' "$LAUNCH_TS"
+  printf 'nxf_home\t%s\n' "$NXF_HOME"
+  printf 'nxf_cache_dir\t%s\n' "$NXF_CACHE_DIR"
+  printf 'nxf_work\t%s\n' "$NXF_WORK"
+  printf 'controller_lock_dir\t%s\n' "$CONTROLLER_LOCK_DIR"
   printf 'launch_command\t'
   printf '%q ' "${NF_CMD[@]}"
   printf '\n'
@@ -589,8 +626,9 @@ import os
 import sys
 
 keys = [
-    'RUN_TAG', 'SLURM_JOB_ID', 'MODE', 'ENTRY', 'RESUME', 'CONCURRENT_RUN',
-    'PROJECT_DIR', 'NXF_HOME', 'NXF_WORK', 'NXF_TEMP', 'PROFILE', 'CONFIG',
+    'RUN_TAG', 'SLURM_JOB_ID', 'MODE', 'ENTRY', 'RESUME', 'RESUME_SESSION_ID',
+    'CONCURRENT_RUN', 'PROJECT_DIR', 'NXF_HOME', 'NXF_CACHE_DIR', 'NXF_WORK',
+    'NXF_TEMP', 'CONTROLLER_LOCK_DIR', 'PROFILE', 'CONFIG',
     'GENOMESHEET', 'ANNOTATIONSHEET', 'FUNCTIONAL_ANNOTATIONSHEET', 'OUTDIR',
     'ENTRY_GENOME_ID', 'ENTRY_RUN_TAG', 'ENTRY_ASSEMBLY_STAGE',
     'ENTRY_REPEAT_STAGE', 'ENTRY_ANNOTATION_STAGE', 'ENTRY_ASSEMBLY_MANIFEST',
@@ -619,6 +657,9 @@ exec "${NF_CMD[@]}"
 #
 # Resume an existing completed/partial run tag:
 # sbatch --export=ALL,RESUME=true,RUN_TAG=<original_run_tag> Run_nf_gen-annot.sh
+#
+# Resume an explicit Nextflow session ID inside the run-specific cache:
+# sbatch --export=ALL,RESUME=true,RUN_TAG=<original_run_tag>,RESUME_SESSION_ID=<session_id> Run_nf_gen-annot.sh
 #
 # Annotation evidence-prep pass using pass2 files and an explicit expanded manifest:
 # sbatch --export=ALL,MODE=annotation_prep,RESUME=true,RUN_TAG=<original_run_tag>,\

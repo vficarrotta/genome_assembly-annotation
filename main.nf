@@ -827,7 +827,7 @@ process HIFIASM_ONT_ASSEMBLE {
   mkdir -p hifiasm_out
 
   cat > hifiasm_out/command.sh <<'EOF'
-"$HIFIASM_BIN" \
+"\$HIFIASM_BIN" \
   ${params.hifiasm_extra_args} \
   -t ${task.cpus} \
   -o hifiasm_out/${meta.id}.hifiasm_ont \
@@ -4420,12 +4420,12 @@ workflow ASSEMBLY_QC_FROM_GENOME {
     reads_ch
 
   main:
-    def report_inputs = Channel.empty()
+    def assembly_qc_report_inputs_ch = Channel.empty()
     def racon_round_manifest_ch = Channel.empty()
     def evidence_manifest_ch = Channel.empty()
 
     ASSEMBLY_QC_RUN(genome_ch)
-    report_inputs = report_inputs.mix(ASSEMBLY_QC_RUN.out.qc_out.map { meta, qcdir -> qcdir })
+    assembly_qc_report_inputs_ch = assembly_qc_report_inputs_ch.mix(ASSEMBLY_QC_RUN.out.qc_out.map { meta, qcdir -> qcdir })
     evidence_manifest_ch = evidence_manifest_ch.mix(ASSEMBLY_QC_RUN.out.evidence_files.map { meta, files ->
       def evidenceFiles = files instanceof List ? files : [files]
       def manifest = evidenceFiles.find { it.name.endsWith('.artifacts.tsv') }
@@ -4434,7 +4434,7 @@ workflow ASSEMBLY_QC_FROM_GENOME {
 
     if(params.run_mapping_qc) {
       FINAL_READ_MAPPING_QC(genome_ch.join(reads_ch, by:0))
-      report_inputs = report_inputs.mix(FINAL_READ_MAPPING_QC.out.mapping_qc.map { meta, qcdir -> qcdir })
+      assembly_qc_report_inputs_ch = assembly_qc_report_inputs_ch.mix(FINAL_READ_MAPPING_QC.out.mapping_qc.map { meta, qcdir -> qcdir })
       evidence_manifest_ch = evidence_manifest_ch.mix(FINAL_READ_MAPPING_QC.out.evidence_files.map { meta, files ->
         def evidenceFiles = files instanceof List ? files : [files]
         def manifest = evidenceFiles.find { it.name.endsWith('.artifacts.tsv') }
@@ -4447,7 +4447,7 @@ workflow ASSEMBLY_QC_FROM_GENOME {
     }
 
   emit:
-    report_inputs = report_inputs
+    report_inputs = assembly_qc_report_inputs_ch
 }
 
 workflow ASSEMBLY_QC {
@@ -4471,12 +4471,12 @@ workflow ASSEMBLY {
       requireGenomeIdInTsv(GENOMESHEET_FILE, 'genome_id', cleanString(params.entry_genome_id), 'ASSEMBLY')
     }
 
-    def report_inputs = Channel.empty()
+    def assembly_report_inputs_ch = Channel.empty()
     def racon_round_manifest_ch = Channel.empty()
 
     if(params.run_read_qc) {
       READ_QC()
-      report_inputs = report_inputs.mix(READ_QC.out.report_inputs)
+      assembly_report_inputs_ch = assembly_report_inputs_ch.mix(READ_QC.out.report_inputs)
     }
 
     ASSEMBLE_FLYE(GENOME_READS)
@@ -4530,7 +4530,7 @@ workflow ASSEMBLY {
 
     if(params.run_qc) {
       ASSEMBLY_QC_RUN(asm_ch)
-      report_inputs = report_inputs.mix(ASSEMBLY_QC_RUN.out.qc_out.map { meta, qcdir -> qcdir })
+      assembly_report_inputs_ch = assembly_report_inputs_ch.mix(ASSEMBLY_QC_RUN.out.qc_out.map { meta, qcdir -> qcdir })
       assembly_evidence_manifest_ch = assembly_evidence_manifest_ch.mix(ASSEMBLY_QC_RUN.out.evidence_files.map { meta, files ->
         def evidenceFiles = files instanceof List ? files : [files]
         def manifest = evidenceFiles.find { it.name.endsWith('.artifacts.tsv') }
@@ -4539,12 +4539,12 @@ workflow ASSEMBLY {
 
       if(params.run_assembly_stage_qc) {
         ASSEMBLY_STAGE_QC(assembly_stage_ch)
-        report_inputs = report_inputs.mix(ASSEMBLY_STAGE_QC.out.stage_qc.map { meta, stage, qcdir -> qcdir })
+        assembly_report_inputs_ch = assembly_report_inputs_ch.mix(ASSEMBLY_STAGE_QC.out.stage_qc.map { meta, stage, qcdir -> qcdir })
       }
 
       if(params.run_mapping_qc) {
         FINAL_READ_MAPPING_QC(asm_ch.join(GENOME_READS, by:0))
-        report_inputs = report_inputs.mix(FINAL_READ_MAPPING_QC.out.mapping_qc.map { meta, qcdir -> qcdir })
+        assembly_report_inputs_ch = assembly_report_inputs_ch.mix(FINAL_READ_MAPPING_QC.out.mapping_qc.map { meta, qcdir -> qcdir })
         assembly_evidence_manifest_ch = assembly_evidence_manifest_ch.mix(FINAL_READ_MAPPING_QC.out.evidence_files.map { meta, files ->
           def evidenceFiles = files instanceof List ? files : [files]
           def manifest = evidenceFiles.find { it.name.endsWith('.artifacts.tsv') }
@@ -4572,12 +4572,12 @@ workflow ASSEMBLY {
 
       if(params.run_qc && params.run_assembly_stage_qc) {
         ASSEMBLY_STAGE_QC_HIFIASM(hifiasm_stage_ch)
-        report_inputs = report_inputs.mix(ASSEMBLY_STAGE_QC_HIFIASM.out.stage_qc.map { meta, stage, qcdir -> qcdir })
+        assembly_report_inputs_ch = assembly_report_inputs_ch.mix(ASSEMBLY_STAGE_QC_HIFIASM.out.stage_qc.map { meta, stage, qcdir -> qcdir })
       }
 
       if(params.run_qc && params.run_mapping_qc) {
         FINAL_READ_MAPPING_QC_HIFIASM(HIFIASM_ONT_ASSEMBLE.out.primary_fasta.join(GENOME_READS, by:0))
-        report_inputs = report_inputs.mix(FINAL_READ_MAPPING_QC_HIFIASM.out.mapping_qc.map { meta, qcdir -> qcdir })
+        assembly_report_inputs_ch = assembly_report_inputs_ch.mix(FINAL_READ_MAPPING_QC_HIFIASM.out.mapping_qc.map { meta, qcdir -> qcdir })
       }
 
       if(params.run_qc && params.run_assembly_stage_qc && params.run_mapping_qc) {
@@ -4587,9 +4587,9 @@ workflow ASSEMBLY {
           .join(FINAL_READ_MAPPING_QC_HIFIASM.out.mapping_qc, by:0)
           .map { meta, flye_qc, flye_mapping_qc, hifiasm_qc, hifiasm_mapping_qc ->
             tuple(meta, flye_qc, flye_mapping_qc, hifiasm_qc, hifiasm_mapping_qc)
-          }
+        }
         ASSEMBLY_CANDIDATE_COMPARISON(comparison_ready)
-        report_inputs = report_inputs.mix(ASSEMBLY_CANDIDATE_COMPARISON.out.comparison.map { meta, comparison -> comparison })
+        assembly_report_inputs_ch = assembly_report_inputs_ch.mix(ASSEMBLY_CANDIDATE_COMPARISON.out.comparison.map { meta, comparison -> comparison })
       }
     }
 
@@ -4598,7 +4598,7 @@ workflow ASSEMBLY {
 
   emit:
     final_genome = asm_ch
-    report_inputs = report_inputs
+    report_inputs = assembly_report_inputs_ch
 }
 
 workflow REPEAT_ANNOTATION_FROM_GENOME {
@@ -4925,18 +4925,18 @@ workflow FUNCTIONAL_ANNOTATION {
 
 workflow FULL {
   main:
-  def report_inputs = Channel.empty()
+  def full_report_inputs_ch = Channel.empty()
 
   if(params.run_assembly) {
     ASSEMBLY()
     def final_genome_ch = ASSEMBLY.out.final_genome
     def masked_genome_ch = final_genome_ch
-    report_inputs = report_inputs.mix(ASSEMBLY.out.report_inputs)
+    full_report_inputs_ch = full_report_inputs_ch.mix(ASSEMBLY.out.report_inputs)
 
     if(params.run_repeat) {
       REPEAT_ANNOTATION_FROM_GENOME(final_genome_ch)
       masked_genome_ch = REPEAT_ANNOTATION_FROM_GENOME.out.masked_genome
-      report_inputs = report_inputs.mix(REPEAT_ANNOTATION_FROM_GENOME.out.report_inputs)
+      full_report_inputs_ch = full_report_inputs_ch.mix(REPEAT_ANNOTATION_FROM_GENOME.out.report_inputs)
     }
 
     if(params.run_annotation) {
@@ -4951,7 +4951,7 @@ workflow FULL {
   }
 
   if(params.run_multiqc) {
-    MULTIQC_REPORT(report_inputs.collect())
+    MULTIQC_REPORT(full_report_inputs_ch.collect())
   }
 }
 
