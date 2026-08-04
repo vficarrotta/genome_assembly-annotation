@@ -535,6 +535,8 @@ racon_medaka
 medaka_only
 racon_only
 none
+medaka
+racon
 ```
 
 Current behavior:
@@ -543,8 +545,11 @@ Current behavior:
 | --- | --- |
 | `racon_medaka` | Run Racon for `racon_rounds`, then run Medaka on the Racon output. |
 | `medaka_only` | Skip Racon and run Medaka on the current assembly after Flye/purge_dups. |
+| `medaka` | Compatibility-preserving alias of `medaka_only`; internally branches as `medaka_only`. |
 | `racon_only` | Run Racon for `racon_rounds` and use `racon/racon.fasta` as the final polished assembly. |
+| `racon` | Compatibility-preserving alias of `racon_only`; internally branches as `racon_only`. |
 | `none` | Skip Racon and Medaka; use the current assembly after Flye/purge_dups as final. |
+| `dorado` | Reserved non-runnable value in Patch 2; fails clearly until Dorado polish is implemented in Patch 4. |
 
 Current default: `racon_medaka`.
 
@@ -552,7 +557,9 @@ Current `racon_rounds` default: `1`.
 
 `racon_rounds=0` still produces `racon/racon.fasta` by copying `racon/input.fasta`.
 
-Current comparison scripts rely on the old values. Later aliases must preserve these values rather than replace them. Patch 1 introduces no aliases and changes no default.
+Current comparison scripts rely on the old values. The old values remain protected indefinitely for reproducibility. Patch 2 adds `medaka` and `racon` as aliases without replacing `medaka_only` or `racon_only`.
+
+The supplied value remains the public provenance value in existing logs, parameters, and manifest fields. The effective value is internal branch-selection state only. Patch 2 does not change any output contract, stage directory, output filename, final assembly selection, or manifest schema.
 
 Protected comparison treatments:
 
@@ -923,7 +930,7 @@ Patch 1 does not normalize these paths or runtime assumptions.
 | workflow entry names | `FULL`, `READ_QC`, `ASSEMBLY`, `ASSEMBLY_QC`, `REPEAT_ANNOTATION`, `STRUCTURAL_ANNOTATION`, `FUNCTIONAL_ANNOTATION` | all modernization patches | add new entries | rename or remove existing entries |
 | no-`-entry` behavior | unnamed workflow calls `FULL()` | all modernization patches | none without migration | changing default workflow target |
 | wrapper variables | `ENTRY`, `RUN_TAG`, `RESUME`, `RESUME_SESSION_ID`, `CONCURRENT_RUN`, `ENTRY_*`, `POLISH_STRATEGY`, `RACON_ROUNDS`, `MEDAKA_MODEL`, `MEDAKA_IMG`, `RUN_HIFIASM_ONT`, `RUN_BRAKER3` | wrapper compatibility | add backend variables | removing or changing old env mappings |
-| old polishing values | `racon_medaka`, `medaka_only`, `racon_only`, `none` | assembly modernization | aliases such as `medaka`, `racon`, `dorado` | replacing old values |
+| old polishing values | `racon_medaka`, `medaka_only`, `racon_only`, `none` remain protected; `medaka` and `racon` are aliases; `dorado` is reserved but non-runnable in Patch 2 | assembly modernization | implemented Dorado backend in a later patch | replacing old values or silently changing alias outputs |
 | process names | current `main.nf` process names | active resume-sensitive runs | add new processes | renaming existing processes without migration |
 | run scoping | `results/<run_tag>`, `runs/<run_tag>`, `manifests/runs/<run_tag>` | all patches | add run-scoped subdirectories | writing concurrent jobs to shared root manifests |
 | output stage directories | `assembly_stages/01_flye` through `06_mapping_qc`, plus `01b_hifiasm_ont` | assembly modernization | add optional stage dirs | renumbering old dirs because defaults change |

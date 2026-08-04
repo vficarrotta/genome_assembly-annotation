@@ -375,10 +375,24 @@ def requireGenomeIdInTsv(pathObj, idColumn, genomeId, entryName) {
   if(!found) die("ENTRY ${entryName} could not find ${idColumn}=${genomeId} in ${pathObj}")
 }
 
-def VALID_POLISH_STRATEGIES = ['racon_medaka', 'medaka_only', 'racon_only', 'none']
-if(!(cleanString(params.polish_strategy) in VALID_POLISH_STRATEGIES)) {
-  die("Invalid polish_strategy '${params.polish_strategy}'. Expected one of: ${VALID_POLISH_STRATEGIES.join(', ')}")
+def SUPPORTED_POLISH_STRATEGIES = ['racon_medaka', 'medaka_only', 'racon_only', 'none', 'medaka', 'racon']
+def RESERVED_POLISH_STRATEGIES = ['dorado']
+def POLISH_STRATEGY_ALIASES = [
+  medaka: 'medaka_only',
+  racon: 'racon_only'
+]
+def normalizePolishStrategy = { raw ->
+  def supplied = cleanString(raw)
+  if(supplied in RESERVED_POLISH_STRATEGIES) {
+    die("POLISH_STRATEGY=${supplied} is reserved but is not implemented yet. Dorado polish will be added in Patch 4.")
+  }
+  if(!(supplied in SUPPORTED_POLISH_STRATEGIES)) {
+    die("Invalid polish_strategy '${raw}'. Current supported strategies: ${SUPPORTED_POLISH_STRATEGIES.join(', ')}. Reserved but not yet runnable: ${RESERVED_POLISH_STRATEGIES.join(', ')}")
+  }
+  return POLISH_STRATEGY_ALIASES.get(supplied, supplied)
 }
+def EFFECTIVE_POLISH_STRATEGY = normalizePolishStrategy(params.polish_strategy)
+log.info "POLISH_STRATEGY supplied=${params.polish_strategy} effective=${EFFECTIVE_POLISH_STRATEGY}"
 
 def RACON_ROUNDS = 0
 try {
@@ -4501,8 +4515,8 @@ workflow ASSEMBLY {
       asm_ch = PURGE_DUPS_SELF.out.purged
     }
 
-    if(params.run_polish && params.polish_strategy != 'none') {
-      if(params.polish_strategy in ['racon_medaka', 'racon_only']) {
+    if(params.run_polish && EFFECTIVE_POLISH_STRATEGY != 'none') {
+      if(EFFECTIVE_POLISH_STRATEGY in ['racon_medaka', 'racon_only']) {
         POLISH_RACON(asm_ch.join(GENOME_READS, by:0))
         assembly_stage_ch = assembly_stage_ch.mix(POLISH_RACON.out.racon_asm.map { meta, asm -> tuple(meta, 'racon', asm) })
         assembly_output_stage_ch = assembly_output_stage_ch.mix(POLISH_RACON.out.racon_asm.map { meta, asm -> tuple(meta, 'racon', asm, false) })
@@ -4515,7 +4529,7 @@ workflow ASSEMBLY {
         asm_ch = POLISH_RACON.out.racon_asm
       }
 
-      if(params.polish_strategy in ['racon_medaka', 'medaka_only']) {
+      if(EFFECTIVE_POLISH_STRATEGY in ['racon_medaka', 'medaka_only']) {
         POLISH_MEDAKA(asm_ch.join(GENOME_READS, by:0))
         assembly_stage_ch = assembly_stage_ch.mix(POLISH_MEDAKA.out.polished.map { meta, asm -> tuple(meta, 'medaka', asm) })
         assembly_output_stage_ch = assembly_output_stage_ch.mix(POLISH_MEDAKA.out.polished.map { meta, asm -> tuple(meta, 'medaka', asm, false) })

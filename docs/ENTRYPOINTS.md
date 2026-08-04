@@ -109,13 +109,27 @@ RUN_HIFIASM_ONT=true|false
 Polishing controls:
 
 ```text
-POLISH_STRATEGY=racon_medaka|medaka_only|racon_only|none
+POLISH_STRATEGY=racon_medaka|medaka_only|medaka|racon_only|racon|none|dorado
 RACON_ROUNDS=<non-negative integer>
 MEDAKA_MODEL=auto|<explicit model>
 MEDAKA_IMG=<Medaka Singularity image>
 ```
 
 Defaults preserve the existing behavior: `polish_strategy=racon_medaka`, `racon_rounds=1`, and `medaka_model=auto`. With `medaka_model=auto`, the workflow resolves the model from the input reads and records the selected model in `assembly_stages/04_medaka/selected_model.txt`. Explicit models are passed to Medaka with `-m`.
+
+Polishing strategy values:
+
+| User value | Effective behavior | Status |
+| --- | --- | --- |
+| `racon_medaka` | Racon then Medaka | legacy/current |
+| `medaka_only` | Medaka directly after purge_dups | legacy/current |
+| `medaka` | alias of `medaka_only` | new alias |
+| `racon_only` | Racon only | legacy/current |
+| `racon` | alias of `racon_only` | new alias |
+| `none` | no external polishing after purge_dups | legacy/current |
+| `dorado` | no execution; reserved for Patch 4 | reserved |
+
+The default is still `racon_medaka`; Patch 3, not Patch 2, will consider changing it. Existing comparison commands remain valid. Aliases do not change filenames, stage names, final assembly selection, or manifest schemas. `POLISH_STRATEGY=dorado` intentionally fails until the Dorado backend is implemented.
 
 Primary outputs:
 

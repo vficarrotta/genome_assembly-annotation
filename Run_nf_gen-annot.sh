@@ -193,6 +193,29 @@ FUNCTIONAL_PHASE3_REQUIRE_EXISTING="${FUNCTIONAL_PHASE3_REQUIRE_EXISTING:-}"
 
 WITH_DAG="${WITH_DAG:-}"
 
+POLISH_STRATEGY_SUPPLIED="${POLISH_STRATEGY:-<config default>}"
+POLISH_STRATEGY_EFFECTIVE="${POLISH_STRATEGY:-racon_medaka}"
+case "$POLISH_STRATEGY_EFFECTIVE" in
+  racon_medaka|medaka_only|racon_only|none)
+    ;;
+  medaka)
+    POLISH_STRATEGY_EFFECTIVE="medaka_only"
+    ;;
+  racon)
+    POLISH_STRATEGY_EFFECTIVE="racon_only"
+    ;;
+  dorado)
+    echo "ERROR: POLISH_STRATEGY=dorado is reserved but is not implemented yet. Dorado polish will be added in Patch 4." >&2
+    exit 2
+    ;;
+  *)
+    echo "ERROR: invalid POLISH_STRATEGY=${POLISH_STRATEGY_EFFECTIVE}" >&2
+    echo "ERROR: Current supported strategies: racon_medaka, medaka_only, racon_only, none, medaka, racon" >&2
+    echo "ERROR: Reserved but not yet runnable: dorado" >&2
+    exit 2
+    ;;
+esac
+
 case "$ENTRY" in
   FULL|READ_QC|ASSEMBLY|ASSEMBLY_QC|REPEAT_ANNOTATION|STRUCTURAL_ANNOTATION|FUNCTIONAL_ANNOTATION)
     ;;
@@ -541,7 +564,7 @@ echo "NXF_TEMP=$NXF_TEMP"
 echo "TMPDIR=$TMPDIR"
 echo "PWD=$(pwd)"
 echo "NF_BIN=$NF_BIN"
-echo "POLISH_STRATEGY=${POLISH_STRATEGY:-<config default>}"
+echo "POLISH_STRATEGY supplied=${POLISH_STRATEGY_SUPPLIED} effective=${POLISH_STRATEGY_EFFECTIVE}"
 echo "RACON_ROUNDS=${RACON_ROUNDS:-<config default>}"
 echo "MEDAKA_MODEL=${MEDAKA_MODEL:-<config default>}"
 echo "MEDAKA_IMG=${MEDAKA_IMG:-<config default>}"
