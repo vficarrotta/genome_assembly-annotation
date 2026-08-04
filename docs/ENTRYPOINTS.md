@@ -4,6 +4,12 @@ The default no-`-entry` launch still runs the full pipeline through the default 
 
 Use `ENTRY=<name>` with `Run_nf_gen-annot.sh`, or pass `-entry <name>` directly to Nextflow.
 
+## Compatibility Baseline
+
+The pre-modernization compatibility baseline is frozen in [OUTPUT_CONTRACTS.md](OUTPUT_CONTRACTS.md). The current entrypoints, wrapper variables, manifest schemas, stage names, and output filenames are treated as compatibility contracts for subsequent modernization patches.
+
+Modernization will proceed through compatibility-preserving patches. EGAPx and BRAKER4 are planned as external handoff/import backends rather than nested scheduler launches from ordinary parent workflow worker jobs. This patch changes no runtime behavior.
+
 ## Handoff Manifests
 
 Generated handoff manifests are written under the project-root `manifests/` directory:
