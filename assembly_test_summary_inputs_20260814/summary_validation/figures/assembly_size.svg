@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="860" height="140" viewBox="0 0 860 140">
+<style>text{font-family:Arial,sans-serif;font-size:13px}.title{font-size:18px;font-weight:bold}.axis{stroke:#555}.bar{fill:#4c78a8}.label{fill:#222}.value{fill:#222}</style>
+<text class="title" x="20" y="28">Final assembly size</text>
+<text class="label" x="20" y="73">purged_unpolished</text>
+<rect class="bar" x="230" y="55" width="540" height="26"/>
+<text class="value" x="778" y="73">409.026 Mb</text>
+</svg>

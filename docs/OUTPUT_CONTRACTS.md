@@ -239,7 +239,7 @@ Output tuples:
 ```groovy
 tuple val(meta), path("racon/racon.fasta")
 tuple val(meta), path("assembly_evidence/*")
-path("racon_round_manifest_fragment.tsv")
+path("${meta.id}.racon_rounds.assembly_manifest_fragment.tsv")
 ```
 
 Required output filenames:
@@ -461,7 +461,7 @@ tuple val(meta), val(stage), path(fasta), val(is_final)
 Output:
 
 ```groovy
-path("assembly_manifest_fragment.tsv")
+path("${meta.id}.${stage}.assembly_manifest_fragment.tsv")
 ```
 
 Publish location: none directly.
@@ -661,7 +661,7 @@ tuple val(meta), path(repeat_dir)
 Output:
 
 ```groovy
-path("repeat_manifest_fragment.tsv")
+path("${meta.id}.repeatmasker.repeat_manifest_fragment.tsv")
 ```
 
 Current behavior scans only top-level `*.fa*` files in the `repeatmasker` directory. Files ending in `.softmasked.fa` are assigned stage `repeatmasker_softmasked` and `is_final=true`; other FASTA-like files are assigned stage `repeatmasker`.
@@ -752,7 +752,7 @@ tuple val(gmeta), path(braker_dir)
 Output:
 
 ```groovy
-path("structural_manifest_fragment.tsv")
+path("${gmeta.id}.braker3.structural_manifest_fragment.tsv")
 ```
 
 Current artifact discovery names and patterns:

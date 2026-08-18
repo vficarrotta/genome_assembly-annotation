@@ -740,6 +740,17 @@ process ASSEMBLE_FLYE {
   FLYE_BIN="${params.flye_bin}"
   test -x "\$FLYE_BIN"
 
+  FLYE_TMPDIR="\$(mktemp -d "/tmp/flye_\${SLURM_JOB_ID:-\$\$}_\$\$.XXXXXXXX")"
+  cleanup_flye_tmp() {
+    if [[ -n "\${FLYE_TMPDIR:-}" && "\$FLYE_TMPDIR" == /tmp/flye_* && -d "\$FLYE_TMPDIR" ]]; then
+      rm -rf "\$FLYE_TMPDIR"
+    fi
+  }
+  trap cleanup_flye_tmp EXIT
+  export TMPDIR="\$FLYE_TMPDIR"
+  export TMP="\$FLYE_TMPDIR"
+  export TEMP="\$FLYE_TMPDIR"
+
   which flye || true
   which minimap2 || true
   which samtools || true
@@ -748,13 +759,19 @@ process ASSEMBLE_FLYE {
   mkdir -p flye
 
   echo "ont_reads = ${ont_reads}"
-  cat > flye/command.sh <<'EOF'
+  {
+    printf 'export TMPDIR="%s"\\n' "\$FLYE_TMPDIR"
+    printf 'export TMP="%s"\\n' "\$FLYE_TMPDIR"
+    printf 'export TEMP="%s"\\n' "\$FLYE_TMPDIR"
+    cat <<'EOF'
 "\$FLYE_BIN" \\
   --nano-hq ${ont_reads.join(' ')} \\
   ${gopt} \\
   --threads ${task.cpus} \\
   --out-dir flye
 EOF
+  } > flye/command.sh
+  printf 'variable\tvalue\\nTMPDIR\t%s\\nTMP\t%s\\nTEMP\t%s\\n' "\$TMPDIR" "\$TMP" "\$TEMP" > flye/flye_tmpdir.tsv
 
 "\$FLYE_BIN" \\
     --nano-hq ${ont_reads.join(' ')} \\
@@ -767,6 +784,7 @@ EOF
   mkdir -p assembly_evidence
   cp flye/assembly.fasta assembly_evidence/
   cp flye/command.sh assembly_evidence/
+  cp flye/flye_tmpdir.tsv assembly_evidence/
   for f in flye/flye.log flye/assembly_info.txt flye/assembly_graph.gfa flye/assembly_graph.gv; do
     [[ -e "\$f" ]] && cp "\$f" assembly_evidence/
   done
@@ -949,6 +967,13 @@ process PURGE_DUPS_SELF {
   which get_seqs || true
   echo "=== DEBUG END ==="
 
+  for tool in minimap2 pbcstat calcuts split_fa purge_dups get_seqs; do
+    if ! command -v "\$tool" >/dev/null 2>&1; then
+      echo "ERROR: required PURGE_DUPS_SELF tool is not available before starting purge_dups work: \$tool" >&2
+      exit 1
+    fi
+  done
+
   mkdir -p purged
   cp ${contigs} purged/contigs.fa
 
@@ -1048,7 +1073,7 @@ process POLISH_RACON {
   output:
     tuple val(meta), path("racon/racon.fasta"), emit: racon_asm
     tuple val(meta), path("assembly_evidence/*"), emit: evidence_files
-    path("racon_round_manifest_fragment.tsv"), emit: round_manifest_fragment
+    path("${meta.id}.racon_rounds.assembly_manifest_fragment.tsv"), emit: round_manifest_fragment
 
   script:
   def rounds = RACON_ROUNDS
@@ -1056,6 +1081,13 @@ process POLISH_RACON {
   set -euo pipefail
   module load minimap2/2.26
   module load racon/1
+
+  for tool in minimap2 racon; do
+    if ! command -v "\$tool" >/dev/null 2>&1; then
+      echo "ERROR: required POLISH_RACON tool is not available after module load: \$tool" >&2
+      exit 1
+    fi
+  done
 
   mkdir -p racon
   cp ${asm} racon/input.fasta
@@ -1084,10 +1116,26 @@ process POLISH_RACON {
         echo "minimap2 -x map-ont -t ${task.cpus} \${CURRENT_ASM} racon/reads.fastq.gz > \${round_dir}/reads.paf"
         echo "racon -t ${task.cpus} racon/reads.fastq.gz \${round_dir}/reads.paf \${CURRENT_ASM} > \${round_dir}/racon.fasta"
       } >> racon/command.sh
-      minimap2 -x map-ont -t ${task.cpus} "\$CURRENT_ASM" racon/reads.fastq.gz > "\$round_dir/reads.paf" 2> "\$round_dir/minimap2.stderr"
-      test -s "\$round_dir/reads.paf"
-      racon -t ${task.cpus} racon/reads.fastq.gz "\$round_dir/reads.paf" "\$CURRENT_ASM" > "\$round_dir/racon.fasta" 2> "\$round_dir/racon.stderr"
-      test -s "\$round_dir/racon.fasta"
+      if ! minimap2 -x map-ont -t ${task.cpus} "\$CURRENT_ASM" racon/reads.fastq.gz > "\$round_dir/reads.paf" 2> "\$round_dir/minimap2.stderr"; then
+        echo "ERROR: POLISH_RACON minimap2 failed in round \${round}; see \${round_dir}/minimap2.stderr" >&2
+        echo "---- \${round_dir}/minimap2.stderr ----" >&2
+        tail -n 80 "\$round_dir/minimap2.stderr" >&2 || true
+        exit 1
+      fi
+      if [[ ! -s "\$round_dir/reads.paf" ]]; then
+        echo "ERROR: POLISH_RACON minimap2 produced an empty PAF in round \${round}: \${round_dir}/reads.paf" >&2
+        exit 1
+      fi
+      if ! racon -t ${task.cpus} racon/reads.fastq.gz "\$round_dir/reads.paf" "\$CURRENT_ASM" > "\$round_dir/racon.fasta" 2> "\$round_dir/racon.stderr"; then
+        echo "ERROR: POLISH_RACON racon failed in round \${round}; see \${round_dir}/racon.stderr" >&2
+        echo "---- \${round_dir}/racon.stderr ----" >&2
+        tail -n 80 "\$round_dir/racon.stderr" >&2 || true
+        exit 1
+      fi
+      if [[ ! -s "\$round_dir/racon.fasta" ]]; then
+        echo "ERROR: POLISH_RACON racon returned success but produced an empty FASTA in round \${round}: \${round_dir}/racon.fasta" >&2
+        exit 1
+      fi
       cp "\$round_dir/racon.fasta" "racon/racon_round_\${round}.fasta"
       CURRENT_ASM="\$round_dir/racon.fasta"
     done
@@ -1099,8 +1147,17 @@ process POLISH_RACON {
   mkdir -p assembly_evidence
   cp racon/racon.fasta assembly_evidence/
   cp racon/command.sh assembly_evidence/
-  for f in racon/racon_round_*.fasta racon/round_*/*.stderr racon/round_*/*.paf; do
+  for f in racon/racon_round_*.fasta; do
     [[ -e "\$f" ]] && cp "\$f" assembly_evidence/
+  done
+  for d in racon/round_*; do
+    if [[ -d "\$d" ]]; then
+      round_name="\$(basename "\$d")"
+      mkdir -p "assembly_evidence/\$round_name"
+      for f in "\$d"/reads.paf "\$d"/minimap2.stderr "\$d"/racon.stderr "\$d"/racon.fasta; do
+        [[ -e "\$f" ]] && cp "\$f" "assembly_evidence/\$round_name/"
+      done
+    fi
   done
   printf 'racon_rounds\t%s\\n' "${rounds}" > assembly_evidence/racon_rounds.tsv
   {
@@ -1134,13 +1191,13 @@ def sha256(path):
     return h.hexdigest()
 
 print("stage\tartifact\trelative_path\tsize\tSHA256\ttool\ttool_version")
-  for path in sorted(root.rglob("*")):
+for path in sorted(root.rglob("*")):
     if not path.is_file() or path.name.endswith(".artifacts.tsv"):
         continue
     rel = path.relative_to(root).as_posix()
     print(f"{stage}\t{rel}\t{stage}/{rel}\t{path.stat().st_size}\t{sha256(path)}\t{tool}\t{version}")
 PY
-  python3 - "${meta.id}" "${meta.species}" "${params.run_tag}" "${params.polish_strategy}" "${params.outdir}" <<'PY' > racon_round_manifest_fragment.tsv
+  python3 - "${meta.id}" "${meta.species}" "${params.run_tag}" "${params.polish_strategy}" "${params.outdir}" <<'PY' > ${meta.id}.racon_rounds.assembly_manifest_fragment.tsv
 from pathlib import Path
 import csv
 import hashlib
@@ -1173,7 +1230,7 @@ for path in sorted(Path('racon').glob('racon_round_*.fasta')):
         'is_final': 'false',
         'created_at': created_at,
     })
-with open('racon_round_manifest_fragment.tsv', 'w', newline='') as handle:
+with open('${meta.id}.racon_rounds.assembly_manifest_fragment.tsv', 'w', newline='') as handle:
     writer = csv.DictWriter(handle, fieldnames=fieldnames, delimiter='\\t', lineterminator='\\n')
     writer.writeheader()
     writer.writerows(rows)
@@ -1206,25 +1263,42 @@ process POLISH_MEDAKA {
   module load singularity/3.8.4
   mkdir -p medaka
 
-  cp ${asm} medaka/input.fasta
-
-  zcat ${ont_reads.join(' ')} | gzip -c > medaka/reads.fastq.gz
-  test -s medaka/reads.fastq.gz
-
   MEDAKA_IMG="${medakaSif}"
   REQUESTED_MODEL="${params.medaka_model}"
   if [[ -z "\$MEDAKA_IMG" ]]; then
     echo "ERROR: params.medaka_img is required for Medaka polishing" >&2
     exit 1
   fi
+  if [[ ! -r "\$MEDAKA_IMG" ]]; then
+    echo "ERROR: Medaka container is not readable: \$MEDAKA_IMG" >&2
+    exit 1
+  fi
+  if ! command -v singularity >/dev/null 2>&1; then
+    echo "ERROR: singularity is not available after module load; cannot run Medaka container: \$MEDAKA_IMG" >&2
+    exit 1
+  fi
+  if ! singularity exec -B /home -B /scratch -B /mmfs1 -B /tmp "\$MEDAKA_IMG" medaka --version \
+    > medaka/container_preflight.stdout 2> medaka/container_preflight.stderr; then
+    echo "ERROR: Medaka container preflight failed for image: \$MEDAKA_IMG" >&2
+    echo "---- medaka/container_preflight.stderr ----" >&2
+    tail -n 80 medaka/container_preflight.stderr >&2 || true
+    exit 1
+  fi
+
+  cp ${asm} medaka/input.fasta
+
+  zcat ${ont_reads.join(' ')} | gzip -c > medaka/reads.fastq.gz
+  test -s medaka/reads.fastq.gz
 
   if [[ "\$REQUESTED_MODEL" == "auto" ]]; then
     if ! singularity exec \\
       -B /home -B /scratch -B /mmfs1 -B /tmp \\
       "\$MEDAKA_IMG" \\
-      medaka tools resolve_model --auto_model consensus --reads medaka/reads.fastq.gz \\
+      medaka tools resolve_model --auto_model consensus medaka/reads.fastq.gz \\
       > medaka/selected_model.txt 2> medaka/resolve_model.stderr; then
       echo "ERROR: Medaka model auto-resolution failed; see medaka/resolve_model.stderr" >&2
+      echo "---- medaka/resolve_model.stderr ----" >&2
+      tail -n 80 medaka/resolve_model.stderr >&2 || true
       exit 1
     fi
     SELECTED_MODEL="\$(awk 'NF{last=\$NF} END{print last}' medaka/selected_model.txt)"
@@ -1242,15 +1316,16 @@ process POLISH_MEDAKA {
 singularity exec \\
   -B /home -B /scratch -B /mmfs1 -B /tmp \\
   "\$MEDAKA_IMG" \\
-  medaka_consensus \\
-    -i medaka/reads.fastq.gz \\
-    -d medaka/input.fasta \\
-    -o medaka \\
-    -t ${task.cpus} \\
-    -m "\$SELECTED_MODEL"
+    medaka_consensus \\
+      -i medaka/reads.fastq.gz \\
+      -d medaka/input.fasta \\
+      -o medaka \\
+      -t ${task.cpus} \\
+      -m "\$SELECTED_MODEL" \\
+      2> medaka/medaka_consensus.stderr
 EOF
 
-  singularity exec \
+  if ! singularity exec \
     -B /home -B /scratch -B /mmfs1 -B /tmp \
     "\$MEDAKA_IMG" \
     medaka_consensus \
@@ -1258,15 +1333,24 @@ EOF
       -d medaka/input.fasta \
       -o medaka \
       -t ${task.cpus} \
-      -m "\$SELECTED_MODEL"
+      -m "\$SELECTED_MODEL" \
+      2> medaka/medaka_consensus.stderr; then
+    echo "ERROR: medaka_consensus failed; see medaka/medaka_consensus.stderr" >&2
+    echo "---- medaka/medaka_consensus.stderr ----" >&2
+    tail -n 80 medaka/medaka_consensus.stderr >&2 || true
+    exit 1
+  fi
 
   test -s medaka/consensus.fasta
 
   mkdir -p assembly_evidence
   cp medaka/consensus.fasta assembly_evidence/
   cp medaka/command.sh assembly_evidence/
+  cp medaka/container_preflight.stdout assembly_evidence/
+  cp medaka/container_preflight.stderr assembly_evidence/
   cp medaka/selected_model.txt assembly_evidence/
   cp medaka/resolve_model.stderr assembly_evidence/
+  cp medaka/medaka_consensus.stderr assembly_evidence/
   for f in medaka/*.log medaka/*.txt medaka/*.stderr medaka/*.out; do
     [[ -e "\$f" ]] && cp "\$f" assembly_evidence/
   done
@@ -4038,7 +4122,7 @@ process ASSEMBLY_OUTPUT_FRAGMENT {
     tuple val(meta), val(stage), path(fasta), val(is_final)
 
   output:
-    path("assembly_manifest_fragment.tsv"), emit: fragment
+    path("${meta.id}.${stage}.assembly_manifest_fragment.tsv"), emit: fragment
 
   script:
   def runTag = params.run_tag
@@ -4046,7 +4130,7 @@ process ASSEMBLY_OUTPUT_FRAGMENT {
   def outdir = params.outdir
   """
   set -euo pipefail
-  python3 - "${meta.id}" "${meta.species}" "${runTag}" "${polishStrategy}" "${stage}" "${is_final}" "${outdir}" "${fasta}" <<'PY' > assembly_manifest_fragment.tsv
+  python3 - "${meta.id}" "${meta.species}" "${runTag}" "${polishStrategy}" "${stage}" "${is_final}" "${outdir}" "${fasta}" <<'PY' > ${meta.id}.${stage}.assembly_manifest_fragment.tsv
 from pathlib import Path
 import hashlib, sys
 from datetime import datetime, timezone
@@ -4245,14 +4329,14 @@ process REPEAT_OUTPUT_FRAGMENT {
     tuple val(meta), path(repeat_dir)
 
   output:
-    path("repeat_manifest_fragment.tsv"), emit: fragment
+    path("${meta.id}.repeatmasker.repeat_manifest_fragment.tsv"), emit: fragment
 
   script:
   def runTag = params.run_tag
   def outdir = params.outdir
   """
   set -euo pipefail
-  python3 - "${meta.id}" "${meta.species}" "${runTag}" "${outdir}" "${repeat_dir}" <<'PY' > repeat_manifest_fragment.tsv
+  python3 - "${meta.id}" "${meta.species}" "${runTag}" "${outdir}" "${repeat_dir}" <<'PY' > ${meta.id}.repeatmasker.repeat_manifest_fragment.tsv
 from pathlib import Path
 import hashlib, sys
 from datetime import datetime, timezone
@@ -4329,14 +4413,14 @@ process STRUCTURAL_OUTPUT_FRAGMENT {
     tuple val(gmeta), path(braker_dir)
 
   output:
-    path("structural_manifest_fragment.tsv"), emit: fragment
+    path("${gmeta.id}.braker3.structural_manifest_fragment.tsv"), emit: fragment
 
   script:
   def runTag = params.run_tag
   def outdir = params.outdir
   """
   set -euo pipefail
-  python3 - "${gmeta.id}" "${gmeta.species}" "${runTag}" "${outdir}" "${braker_dir}" <<'PY' > structural_manifest_fragment.tsv
+  python3 - "${gmeta.id}" "${gmeta.species}" "${runTag}" "${outdir}" "${braker_dir}" <<'PY' > ${gmeta.id}.braker3.structural_manifest_fragment.tsv
 from pathlib import Path
 import hashlib, sys
 from datetime import datetime, timezone

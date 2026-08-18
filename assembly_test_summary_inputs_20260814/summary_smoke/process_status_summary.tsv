@@ -1,0 +1,7 @@
+treatment	run_tag	job_id	process	task_id	status	duration	peak_rss	trace_path
+read_qc_smoke	zc_ont_v1_readqc_20260814_090821	5455175	NA	NA	MISSING	NA	NA	C:\dev\gen_annot\runs\zc_ont_v1_readqc_20260814_090821\trace.txt
+medaka_only_plus_hifiasm	zc_ont_v1_medaka_hifiasm_20260814_090821	5455176	NA	NA	MISSING	NA	NA	C:\dev\gen_annot\runs\zc_ont_v1_medaka_hifiasm_20260814_090821\trace.txt
+racon1_medaka	zc_ont_v1_racon1_medaka_20260814_090821	5455177	NA	NA	MISSING	NA	NA	C:\dev\gen_annot\runs\zc_ont_v1_racon1_medaka_20260814_090821\trace.txt
+racon2_medaka	zc_ont_v1_racon2_medaka_20260814_090821	5455178	NA	NA	MISSING	NA	NA	C:\dev\gen_annot\runs\zc_ont_v1_racon2_medaka_20260814_090821\trace.txt
+racon1_only	zc_ont_v1_racon1_only_20260814_090821	5455179	NA	NA	MISSING	NA	NA	C:\dev\gen_annot\runs\zc_ont_v1_racon1_only_20260814_090821\trace.txt
+purged_unpolished	zc_ont_v1_purged_unpolished_20260814_090821	5455180	NA	NA	MISSING	NA	NA	C:\dev\gen_annot\runs\zc_ont_v1_purged_unpolished_20260814_090821\trace.txt
