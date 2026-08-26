@@ -1,0 +1,1329 @@
+---
+title: "Genome Assembly Test Suite Report"
+output:
+  html_document:
+    toc: true
+    toc_depth: 3
+    number_sections: true
+    df_print: paged
+params:
+  summary_dir: "assembly_test_summary_20260817_180603_plus_noalt"
+  submission_tsv: "assembly_test_jobs_20260817_180603_plus_noalt.tsv"
+  genome_id: "zc_ont_v1"
+  report_title: "Zerene Assembly Benchmark Suite"
+  standards_tsv: "resources/assembly_quality_standards.tsv"
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(
+  echo = FALSE,
+  message = FALSE,
+  warning = FALSE,
+  fig.width = 9,
+  fig.height = 5
+)
+
+library(readr)
+library(dplyr)
+library(tidyr)
+library(ggplot2)
+library(scales)
+library(knitr)
+
+knit_input <- knitr::current_input()
+
+# Resolve the report location without assuming knitr::current_input() is absolute
+# or relative to a particular working directory.  rmarkdown/knitr may execute
+# from either the project root or reports/ depending on how render() is called.
+input_candidates <- character()
+if (!is.null(knit_input) && nzchar(knit_input)) {
+  input_candidates <- unique(c(
+    knit_input,
+    file.path(getwd(), knit_input),
+    file.path(getwd(), "reports", basename(knit_input))
+  ))
+}
+input_hit <- input_candidates[file.exists(input_candidates)]
+report_dir <- if (length(input_hit)) {
+  dirname(normalizePath(input_hit[[1]], winslash = "/", mustWork = TRUE))
+} else {
+  normalizePath(getwd(), winslash = "/", mustWork = FALSE)
+}
+
+# Find the repository root by walking upward to the directory that actually
+# contains the Nextflow project.  This is more robust than assuming report_dir/..
+# when current_input() is returned as a basename.
+find_project_dir <- function(starts, max_up = 8L) {
+  for (start in unique(starts)) {
+    current <- normalizePath(start, winslash = "/", mustWork = FALSE)
+    for (i in seq_len(max_up)) {
+      if (file.exists(file.path(current, "main.nf")) &&
+          file.exists(file.path(current, "nextflow.config"))) {
+        return(normalizePath(current, winslash = "/", mustWork = TRUE))
+      }
+      parent <- dirname(current)
+      if (identical(parent, current)) break
+      current <- parent
+    }
+  }
+  normalizePath(file.path(report_dir, ".."), winslash = "/", mustWork = FALSE)
+}
+
+project_dir <- find_project_dir(c(report_dir, getwd()))
+
+is_absolute_path <- function(path) {
+  grepl("^/", path) || grepl("^[A-Za-z]:[\\\\/]", path)
+}
+
+resolve_param_path <- function(path, fallback_rel = NULL) {
+  path <- as.character(path)
+  candidates <- c(path)
+
+  # Relative parameters may legitimately be relative to the render working
+  # directory, repository root, or reports/ directory.
+  if (!is_absolute_path(path)) {
+    candidates <- c(
+      candidates,
+      file.path(getwd(), path),
+      file.path(project_dir, path),
+      file.path(report_dir, path)
+    )
+  }
+
+  # If an absolute path was supplied using a different mount alias (for example
+  # /scratch/... versus /mmfs1/scratch/...), rebase the repository-relative
+  # suffix onto the project root discovered above.
+  marker <- paste0("/", basename(project_dir), "/")
+  marker_pos <- regexpr(marker, path, fixed = TRUE)
+  if (marker_pos[[1]] > 0) {
+    suffix_start <- marker_pos[[1]] + attr(marker_pos, "match.length")
+    suffix <- substring(path, suffix_start)
+    candidates <- c(candidates, file.path(project_dir, suffix))
+  }
+
+  # Optional explicit project-relative fallback for required resources.
+  if (!is.null(fallback_rel) && nzchar(fallback_rel)) {
+    candidates <- c(
+      candidates,
+      file.path(project_dir, fallback_rel),
+      file.path(report_dir, "..", fallback_rel)
+    )
+  }
+
+  candidates <- unique(candidates)
+  hit <- candidates[file.exists(candidates)]
+  if (length(hit)) {
+    return(normalizePath(hit[[1]], winslash = "/", mustWork = TRUE))
+  }
+  normalizePath(candidates[[1]], winslash = "/", mustWork = FALSE)
+}
+
+summary_dir <- resolve_param_path(params$summary_dir)
+submission_tsv <- resolve_param_path(params$submission_tsv)
+standards_tsv <- resolve_param_path(
+  params$standards_tsv,
+  fallback_rel = "resources/assembly_quality_standards.tsv"
+)
+genome_id <- params$genome_id
+figure_dir <- file.path(summary_dir, "rmd_figures")
+
+input_path <- function(name) file.path(summary_dir, name)
+
+read_optional_tsv <- function(path) {
+  if (!file.exists(path)) {
+    return(tibble(.source_file = path, .missing_file = TRUE))
+  }
+  out <- readr::read_tsv(path, na = c("", "NA"), show_col_types = FALSE, comment = "#")
+  out$.source_file <- path
+  out$.missing_file <- FALSE
+  out
+}
+
+coalesce_col <- function(data, candidates, default = NA) {
+  present <- intersect(candidates, names(data))
+  if (!length(present)) return(rep(default, nrow(data)))
+  out <- data[[present[[1]]]]
+  if (length(present) > 1) {
+    for (nm in present[-1]) out <- dplyr::coalesce(out, data[[nm]])
+  }
+  out
+}
+
+as_num <- function(x) suppressWarnings(as.numeric(x))
+fmt_int <- function(x) ifelse(is.na(x), "NA", scales::comma(round(x)))
+fmt_num <- function(x, digits = 2) ifelse(is.na(x), "NA", format(round(x, digits), nsmall = digits, trim = TRUE))
+fmt_mb <- function(x, digits = 1) ifelse(is.na(x), "NA", paste0(format(round(x / 1e6, digits), nsmall = digits, trim = TRUE), " Mb"))
+fmt_pct <- function(x, digits = 1) ifelse(is.na(x), "NA", paste0(format(round(x, digits), nsmall = digits, trim = TRUE), "%"))
+pct_dev <- function(value, expected) ifelse(is.na(value), NA_real_, (value - expected) / expected * 100)
+
+range_text <- function(x, formatter) {
+  x <- x[!is.na(x)]
+  if (!length(x)) return("NA")
+  r <- range(x)
+  if (r[[1]] == r[[2]]) return(formatter(r[[1]]))
+  paste(formatter(r[[1]]), formatter(r[[2]]), sep = "-")
+}
+
+required_report_columns <- list(
+  assembly_candidate_summary = c(
+    "treatment", "run_tag", "genome_id", "candidate_label", "stage", "assembler",
+    "polish_strategy", "is_final", "assembly_bp", "n_contigs", "n50",
+    "largest_contig", "sha256"
+  ),
+  assembly_sequence_lengths = c(
+    "treatment", "run_tag", "genome_id", "candidate_label", "stage", "sha256",
+    "sequence_id", "sequence_rank", "length_bp"
+  ),
+  process_status_summary = c(
+    "treatment", "run_tag", "process", "status", "duration", "peak_rss"
+  ),
+  purge_dups_summary = c(
+    "treatment", "run_tag", "raw_flye_bp", "purged_bp", "hap_bp",
+    "bp_removed", "percent_removed"
+  ),
+  submission_tsv = c("treatment", "run_tag", "job_id")
+)
+
+missing_columns <- function(data, required, label) {
+  tibble(file = label, missing_column = setdiff(required, names(data)))
+}
+
+ensure_columns <- function(data, columns) {
+  for (nm in columns) {
+    if (!nm %in% names(data)) data[[nm]] <- NA
+  }
+  data
+}
+
+stage_rank <- function(stage) {
+  dplyr::case_when(
+    stage == "flye" ~ 10,
+    stage == "purged" ~ 20,
+    stage == "racon_round_1" ~ 31,
+    stage == "racon_round_2" ~ 32,
+    grepl("^racon_round_", stage) ~ 39,
+    stage == "racon" ~ 40,
+    stage == "medaka" ~ 50,
+    stage == "hifiasm_primary" ~ 60,
+    stage == "final_assembly" ~ 90,
+    TRUE ~ 500
+  )
+}
+
+lineage_label <- function(treatment) {
+  dplyr::case_when(
+    treatment == "flye_no_alt_contigs" ~ "Flye no-alt",
+    treatment == "medaka_only_plus_hifiasm" ~ "Medaka lineage",
+    treatment == "purged_unpolished" ~ "Unpolished Flye",
+    treatment == "racon1_medaka" ~ "Racon1+Medaka",
+    treatment == "racon2_medaka" ~ "Racon2+Medaka",
+    treatment == "racon1_only" ~ "Racon1 only",
+    treatment == "read_qc_smoke" ~ "read_qc_smoke",
+    TRUE ~ treatment
+  )
+}
+
+stage_label <- function(stage, candidate_label) {
+  dplyr::case_when(
+    stage == "flye" ~ "Flye raw",
+    stage == "purged" ~ "Purged",
+    stage == "racon_round_1" ~ "Racon1",
+    stage == "racon_round_2" ~ "Racon2",
+    stage == "racon" ~ "Racon final alias",
+    stage == "medaka" ~ "Medaka",
+    stage == "hifiasm_primary" ~ "hifiasm-ONT primary",
+    stage == "final_assembly" ~ "Final alias",
+    !is.na(candidate_label) ~ candidate_label,
+    TRUE ~ stage
+  )
+}
+
+plot_candidate_label <- function(treatment, stage, candidate_label) {
+  lineage <- lineage_label(treatment)
+  stage_short <- stage_label(stage, candidate_label)
+  dplyr::case_when(
+    stage == "hifiasm_primary" ~ "hifiasm-ONT primary",
+    treatment == "flye_no_alt_contigs" & stage == "flye" ~ "Flye no-alt raw",
+    treatment == "flye_no_alt_contigs" & stage == "purged" ~ "Flye no-alt + purge_dups",
+    treatment == "read_qc_smoke" ~ "read_qc_smoke",
+    TRUE ~ paste(stage_short, lineage, sep = " - ")
+  )
+}
+
+ng50_from_lengths <- function(lengths, expected_bp) {
+  lengths <- sort(as_num(lengths), decreasing = TRUE, na.last = NA)
+  if (!length(lengths) || sum(lengths) < expected_bp * 0.5) return(NA_real_)
+  lengths[which(cumsum(lengths) >= expected_bp * 0.5)[1]]
+}
+
+save_primary_plot <- function(plot, filename, width = 9, height = 5) {
+  if (!dir.exists(figure_dir)) dir.create(figure_dir, recursive = TRUE, showWarnings = FALSE)
+  ggsave(file.path(figure_dir, paste0(filename, ".pdf")), plot, width = width, height = height)
+  ggsave(file.path(figure_dir, paste0(filename, ".png")), plot, width = width, height = height, dpi = 180)
+  plot
+}
+
+first_non_missing <- function(x) {
+  x <- x[!is.na(x)]
+  if (!length(x)) return(NA)
+  x[[1]]
+}
+
+leader_label <- function(data, metric, direction = "max", label_col = "plot_label") {
+  if (!metric %in% names(data)) return("unavailable")
+  scored <- data %>% filter(!is.na(.data[[metric]]))
+  if (!nrow(scored)) return("unavailable")
+  row <- if (direction == "min") {
+    slice_min(scored, .data[[metric]], n = 1, with_ties = TRUE)
+  } else {
+    slice_max(scored, .data[[metric]], n = 1, with_ties = TRUE)
+  }
+  paste(unique(as.character(row[[label_col]])), collapse = "; ")
+}
+
+candidate_file <- input_path("assembly_candidate_summary.tsv")
+length_file <- input_path("assembly_sequence_lengths.tsv")
+process_file <- input_path("process_status_summary.tsv")
+purge_file <- input_path("purge_dups_summary.tsv")
+markdown_file <- input_path("assembly_test_summary.md")
+
+candidates_raw <- read_optional_tsv(candidate_file)
+lengths_raw <- read_optional_tsv(length_file)
+process_raw <- read_optional_tsv(process_file)
+purge_raw <- read_optional_tsv(purge_file)
+submission_raw <- read_optional_tsv(submission_tsv)
+
+if (!file.exists(standards_tsv)) {
+  stop("params$standards_tsv does not exist after path resolution: ", standards_tsv)
+}
+standards <- read_optional_tsv(standards_tsv)
+if (nrow(standards %>% filter(.missing_file == FALSE)) == 0) {
+  stop("params$standards_tsv loaded zero rows: ", standards_tsv)
+}
+
+input_inventory <- tibble(
+  input = c(
+    "assembly_candidate_summary.tsv",
+    "assembly_sequence_lengths.tsv",
+    "process_status_summary.tsv",
+    "purge_dups_summary.tsv",
+    "assembly_test_summary.md",
+    basename(submission_tsv),
+    basename(standards_tsv)
+  ),
+  path = c(candidate_file, length_file, process_file, purge_file, markdown_file, submission_tsv, standards_tsv),
+  exists = file.exists(path)
+)
+
+column_inventory <- bind_rows(
+  tibble(file = "assembly_candidate_summary.tsv", column = names(candidates_raw)),
+  tibble(file = "assembly_sequence_lengths.tsv", column = names(lengths_raw)),
+  tibble(file = "process_status_summary.tsv", column = names(process_raw)),
+  tibble(file = "purge_dups_summary.tsv", column = names(purge_raw)),
+  tibble(file = basename(submission_tsv), column = names(submission_raw))
+) %>%
+  filter(!column %in% c(".source_file", ".missing_file"))
+
+missing_required_columns <- bind_rows(
+  missing_columns(candidates_raw, required_report_columns$assembly_candidate_summary, "assembly_candidate_summary.tsv"),
+  missing_columns(lengths_raw, required_report_columns$assembly_sequence_lengths, "assembly_sequence_lengths.tsv"),
+  missing_columns(process_raw, required_report_columns$process_status_summary, "process_status_summary.tsv"),
+  missing_columns(purge_raw, required_report_columns$purge_dups_summary, "purge_dups_summary.tsv"),
+  missing_columns(submission_raw, required_report_columns$submission_tsv, basename(submission_tsv))
+)
+
+candidates_raw <- ensure_columns(candidates_raw, unique(c(
+  required_report_columns$assembly_candidate_summary,
+  "job_id", "duplicate_group", "mapping_rate_percent",
+  "aligned_query_bases_percent_of_input", "aligned_query_bases_per_assembly_bp",
+  "mean_mapq_primary", "resolved_fasta_path", "manifest_fasta_path",
+  "fasta_path", "fasta_resolution_method", "status", "source_manifest",
+  "stage_qc_path", "mapping_qc_path", "candidate_comparison_path",
+  "busco_complete_percent", "busco_single_copy_percent",
+  "busco_duplicated_percent", "busco_fragmented_percent", "busco_missing_percent"
+)))
+lengths_raw <- ensure_columns(lengths_raw, required_report_columns$assembly_sequence_lengths)
+process_raw <- ensure_columns(process_raw, unique(c(
+  required_report_columns$process_status_summary,
+  "job_id", "duration_seconds", "realtime", "realtime_seconds", "peak_rss_gb"
+)))
+purge_raw <- ensure_columns(purge_raw, unique(c(required_report_columns$purge_dups_summary, "purged_sha256", "hap_sha256", "status")))
+submission_raw <- ensure_columns(submission_raw, required_report_columns$submission_tsv)
+standards <- ensure_columns(standards, c(
+  "metric", "comparator_classification", "comparator_value", "comparator_units",
+  "direction", "source_name", "source_url", "doi", "benchmark_status", "notes"
+))
+
+candidates <- candidates_raw %>%
+  filter(.missing_file == FALSE) %>%
+  mutate(
+    assembly_bp = as_num(assembly_bp),
+    n_contigs = as_num(n_contigs),
+    n50 = as_num(n50),
+    largest_contig = as_num(largest_contig),
+    mapping_rate_percent = as_num(mapping_rate_percent),
+    aligned_query_bases_percent_of_input = as_num(aligned_query_bases_percent_of_input),
+    aligned_query_bases_per_assembly_bp = as_num(aligned_query_bases_per_assembly_bp),
+    mean_mapq_primary = as_num(mean_mapq_primary),
+    busco_complete_percent = as_num(busco_complete_percent),
+    busco_single_copy_percent = as_num(busco_single_copy_percent),
+    busco_duplicated_percent = as_num(busco_duplicated_percent),
+    busco_fragmented_percent = as_num(busco_fragmented_percent),
+    busco_missing_percent = as_num(busco_missing_percent),
+    stage = as.character(stage),
+    treatment = as.character(treatment),
+    run_tag = as.character(run_tag),
+    sha256 = as.character(sha256),
+    status = as.character(status),
+    candidate_label = as.character(candidate_label),
+    lineage = lineage_label(treatment),
+    stage_short = stage_label(stage, candidate_label),
+    plot_label = plot_candidate_label(treatment, stage, candidate_label),
+    provenance_label = paste(treatment, run_tag, stage, candidate_label, sep = " | "),
+    order_rank = stage_rank(stage),
+    candidate_key = paste(treatment, run_tag, stage, candidate_label, sha256, sep = "||"),
+    deviation_271_percent = pct_dev(assembly_bp, 271e6),
+    deviation_303_percent = pct_dev(assembly_bp, 303e6)
+  ) %>%
+  arrange(treatment, order_rank, run_tag, candidate_label)
+
+biological_candidates <- candidates %>%
+  filter(
+    treatment != "read_qc_smoke",
+    status != "MISSING_ASSEMBLY_MANIFEST",
+    !is.na(sha256),
+    !is.na(stage),
+    stage != "final_assembly"
+  )
+
+lengths <- lengths_raw %>%
+  filter(.missing_file == FALSE) %>%
+  mutate(
+    length_bp = as_num(length_bp),
+    sequence_rank = as_num(sequence_rank),
+    cumulative_bp = as_num(cumulative_bp),
+    cumulative_fraction = as_num(cumulative_fraction),
+    stage = as.character(stage),
+    treatment = as.character(treatment),
+    run_tag = as.character(run_tag),
+    sha256 = as.character(sha256),
+    candidate_label = as.character(candidate_label),
+    lineage = lineage_label(treatment),
+    stage_short = stage_label(stage, candidate_label),
+    plot_label = plot_candidate_label(treatment, stage, candidate_label),
+    candidate_key = paste(treatment, run_tag, stage, candidate_label, sha256, sep = "||")
+  ) %>%
+  filter(treatment != "read_qc_smoke")
+
+ng50_table <- lengths %>%
+  filter(!is.na(length_bp), !is.na(sha256)) %>%
+  group_by(candidate_key) %>%
+  summarise(
+    ng50_271 = ng50_from_lengths(length_bp, 271e6),
+    ng50_303 = ng50_from_lengths(length_bp, 303e6),
+    .groups = "drop"
+  )
+
+candidates <- candidates %>%
+  left_join(ng50_table, by = "candidate_key")
+
+biological_candidates <- candidates %>%
+  filter(
+    treatment != "read_qc_smoke",
+    status != "MISSING_ASSEMBLY_MANIFEST",
+    !is.na(sha256),
+    !is.na(stage),
+    stage != "final_assembly"
+  )
+
+representative_candidates <- biological_candidates %>%
+  group_by(sha256) %>%
+  arrange(order_rank, treatment, run_tag, candidate_label) %>%
+  slice(1) %>%
+  ungroup() %>%
+  arrange(treatment, order_rank, run_tag, candidate_label) %>%
+  mutate(plot_label = factor(plot_label, levels = unique(plot_label)))
+
+unique_biological_assemblies <- biological_candidates %>%
+  group_by(sha256) %>%
+  arrange(order_rank, treatment, run_tag, candidate_label) %>%
+  summarise(
+    representative_label = first(plot_label),
+    representative_treatment = first(treatment),
+    representative_stage = first(stage),
+    workflow_alias_count = n(),
+    workflow_aliases = paste(paste(treatment, stage, run_tag, sep = " / "), collapse = "; "),
+    assembly_bp = first_non_missing(assembly_bp),
+    n_contigs = first_non_missing(n_contigs),
+    n50 = first_non_missing(n50),
+    ng50_271 = first_non_missing(ng50_271),
+    ng50_303 = first_non_missing(ng50_303),
+    largest_contig = first_non_missing(largest_contig),
+    .groups = "drop"
+  ) %>%
+  arrange(representative_treatment, stage_rank(representative_stage))
+
+length_representatives <- lengths %>%
+  semi_join(representative_candidates %>% select(candidate_key), by = "candidate_key") %>%
+  mutate(plot_label = factor(plot_label, levels = levels(representative_candidates$plot_label)))
+
+process_summary <- process_raw %>%
+  filter(.missing_file == FALSE) %>%
+  mutate(
+    duration_seconds = as_num(duration_seconds),
+    realtime_seconds = as_num(realtime_seconds),
+    peak_rss_gb = as_num(peak_rss_gb),
+    status = as.character(status),
+    major_process = case_when(
+      grepl("ASSEMBLE_FLYE", process) ~ "Flye assembly",
+      grepl("HIFIASM", process) ~ "hifiasm-ONT",
+      grepl("PURGE_DUPS", process) ~ "purge_dups",
+      grepl("POLISH_RACON", process) ~ "Racon polishing",
+      grepl("POLISH_MEDAKA", process) ~ "Medaka polishing",
+      grepl("ASSEMBLY_QC_RUN|ASSEMBLY_STAGE_QC", process) ~ "Assembly QC",
+      grepl("FINAL_READ_MAPPING_QC", process) ~ "Read mapping QC",
+      TRUE ~ NA_character_
+    )
+  )
+
+purge_summary <- purge_raw %>%
+  filter(.missing_file == FALSE) %>%
+  mutate(
+    raw_flye_bp = as_num(raw_flye_bp),
+    purged_bp = as_num(purged_bp),
+    hap_bp = as_num(hap_bp),
+    bp_removed = as_num(bp_removed),
+    percent_removed = as_num(percent_removed),
+    treatment = as.character(treatment),
+    run_tag = as.character(run_tag)
+  )
+
+completed_runs <- process_summary %>%
+  group_by(treatment, run_tag) %>%
+  summarise(
+    run_status = case_when(
+      any(status == "FAILED", na.rm = TRUE) ~ "FAILED",
+      any(status == "ABORTED", na.rm = TRUE) ~ "ABORTED",
+      all(status %in% c("COMPLETED", "CACHED"), na.rm = TRUE) ~ "COMPLETED",
+      TRUE ~ "INCOMPLETE"
+    ),
+    completed_tasks = sum(status == "COMPLETED", na.rm = TRUE),
+    cached_tasks = sum(status == "CACHED", na.rm = TRUE),
+    failed_tasks = sum(status == "FAILED", na.rm = TRUE),
+    aborted_tasks = sum(status == "ABORTED", na.rm = TRUE),
+    .groups = "drop"
+  )
+
+candidate_status_counts <- candidates %>%
+  count(status, name = "candidate_rows") %>%
+  arrange(status)
+
+sequence_length_coverage <- lengths %>%
+  count(treatment, run_tag, stage, candidate_label = plot_label, sha256, name = "sequence_rows") %>%
+  arrange(treatment, stage_rank(stage), run_tag)
+
+primary_table <- biological_candidates %>%
+  transmute(
+    assembly = plot_label,
+    treatment,
+    stage,
+    assembler,
+    polish_strategy,
+    assembly_bp,
+    deviation_from_271Mb_percent = deviation_271_percent,
+    deviation_from_303Mb_percent = deviation_303_percent,
+    contig_count = n_contigs,
+    N50 = n50,
+    NG50_271Mb = ng50_271,
+    NG50_303Mb = ng50_303,
+    largest_contig,
+    mapping_rate_percent,
+    aligned_query_bases_percent_of_input
+  ) %>%
+  arrange(treatment, stage_rank(stage), assembly)
+
+provenance_table <- candidates %>%
+  transmute(
+    treatment, run_tag, job_id, stage, candidate_label, plot_label,
+    is_final, status, sha256, duplicate_group,
+    fasta_path, manifest_fasta_path, resolved_fasta_path, fasta_resolution_method,
+    source_manifest, stage_qc_path, mapping_qc_path, candidate_comparison_path
+  ) %>%
+  arrange(treatment, stage_rank(stage), run_tag, candidate_label)
+
+duplicate_alias_table <- candidates %>%
+  filter(!is.na(sha256)) %>%
+  group_by(sha256) %>%
+  filter(n() > 1 | any(!is.na(duplicate_group))) %>%
+  ungroup() %>%
+  select(sha256, duplicate_group, treatment, stage, run_tag, candidate_label, plot_label) %>%
+  arrange(sha256, treatment, stage_rank(stage))
+
+available_fasta_not_found <- candidates %>%
+  filter(status == "AVAILABLE_FASTA_NOT_FOUND")
+
+metric_columns <- c(
+  "assembly_bp", "n_contigs", "n50", "ng50_271", "ng50_303", "largest_contig",
+  "mapping_rate_percent", "aligned_query_bases_percent_of_input",
+  "aligned_query_bases_per_assembly_bp", "mean_mapq_primary"
+)
+
+missing_metric_table <- biological_candidates %>%
+  select(treatment, run_tag, stage, candidate_label = plot_label, all_of(metric_columns)) %>%
+  pivot_longer(all_of(metric_columns), names_to = "metric", values_to = "value") %>%
+  filter(is.na(value)) %>%
+  mutate(
+    interpretation = case_when(
+      metric %in% c("mapping_rate_percent", "aligned_query_bases_percent_of_input", "aligned_query_bases_per_assembly_bp", "mean_mapq_primary") ~
+        "candidate-specific mapping was not generated for this stage",
+      TRUE ~ "metric absent from current summary"
+    )
+  ) %>%
+  select(-value)
+
+future_qc <- standards %>%
+  filter(.missing_file == FALSE, benchmark_status == "future_metric") %>%
+  select(metric, comparator_classification, comparator_value, comparator_units, direction, source_name, notes)
+
+raw_flye <- biological_candidates %>% filter(stage == "flye")
+purged_flye <- biological_candidates %>% filter(stage == "purged")
+conventional_raw_flye <- raw_flye %>% filter(treatment != "flye_no_alt_contigs")
+conventional_purged_flye <- purged_flye %>% filter(treatment != "flye_no_alt_contigs")
+no_alt_raw <- biological_candidates %>% filter(treatment == "flye_no_alt_contigs", stage == "flye") %>% slice(1)
+no_alt_purged <- biological_candidates %>% filter(treatment == "flye_no_alt_contigs", stage == "purged") %>% slice(1)
+hifiasm_candidate <- biological_candidates %>% filter(stage == "hifiasm_primary") %>% slice(1)
+mapped_candidates <- biological_candidates %>% filter(!is.na(mapping_rate_percent))
+conventional_purge_summary <- purge_summary %>% filter(treatment != "flye_no_alt_contigs", status == "AVAILABLE")
+no_alt_purge_summary <- purge_summary %>% filter(treatment == "flye_no_alt_contigs", status == "AVAILABLE") %>% slice(1)
+
+compact_size_relation <- "NA"
+if (nrow(no_alt_purged) && nrow(hifiasm_candidate) &&
+    !is.na(no_alt_purged$assembly_bp[[1]]) && !is.na(hifiasm_candidate$assembly_bp[[1]])) {
+  compact_delta <- no_alt_purged$assembly_bp[[1]] - hifiasm_candidate$assembly_bp[[1]]
+  compact_size_relation <- paste0(
+    "Flye no-alt + purge_dups is ", fmt_mb(abs(compact_delta)),
+    ifelse(compact_delta < 0, " smaller", ifelse(compact_delta > 0, " larger", " the same size")),
+    ifelse(compact_delta == 0, " as hifiasm-ONT", " than hifiasm-ONT")
+  )
+}
+
+exec_summary <- list(
+  completed_treatments = completed_runs %>% filter(run_status == "COMPLETED") %>% distinct(treatment) %>% nrow(),
+  candidate_rows = nrow(candidates),
+  biological_rows = nrow(biological_candidates),
+  unique_sha = n_distinct(biological_candidates$sha256, na.rm = TRUE),
+  raw_flye_size = range_text(raw_flye$assembly_bp, fmt_mb),
+  purged_flye_size = range_text(purged_flye$assembly_bp, fmt_mb),
+  conventional_raw_flye_size = range_text(conventional_raw_flye$assembly_bp, fmt_mb),
+  conventional_purged_flye_size = range_text(conventional_purged_flye$assembly_bp, fmt_mb),
+  conventional_purge_removed = range_text(conventional_purge_summary$percent_removed, fmt_pct),
+  no_alt_raw_size = if (nrow(no_alt_raw)) fmt_mb(no_alt_raw$assembly_bp[[1]]) else "NA",
+  no_alt_raw_contigs = if (nrow(no_alt_raw)) fmt_int(no_alt_raw$n_contigs[[1]]) else "NA",
+  no_alt_purged_size = if (nrow(no_alt_purged)) fmt_mb(no_alt_purged$assembly_bp[[1]]) else "NA",
+  no_alt_purged_contigs = if (nrow(no_alt_purged)) fmt_int(no_alt_purged$n_contigs[[1]]) else "NA",
+  no_alt_purged_n50 = if (nrow(no_alt_purged)) fmt_mb(no_alt_purged$n50[[1]]) else "NA",
+  no_alt_purge_removed = if (nrow(no_alt_purge_summary)) fmt_pct(no_alt_purge_summary$percent_removed[[1]]) else "NA",
+  purge_removed = range_text(purge_summary %>% filter(status == "AVAILABLE") %>% pull(percent_removed), fmt_pct),
+  hifiasm_size = if (nrow(hifiasm_candidate)) fmt_mb(hifiasm_candidate$assembly_bp[[1]]) else "NA",
+  hifiasm_contigs = if (nrow(hifiasm_candidate)) fmt_int(hifiasm_candidate$n_contigs[[1]]) else "NA",
+  hifiasm_n50 = if (nrow(hifiasm_candidate)) fmt_mb(hifiasm_candidate$n50[[1]]) else "NA",
+  hifiasm_ng50 = if (nrow(hifiasm_candidate)) fmt_mb(hifiasm_candidate$ng50_271[[1]]) else "NA",
+  hifiasm_mapping = if (nrow(hifiasm_candidate)) fmt_pct(hifiasm_candidate$mapping_rate_percent[[1]], 2) else "NA",
+  hifiasm_aligned = if (nrow(hifiasm_candidate)) fmt_pct(hifiasm_candidate$aligned_query_bases_percent_of_input[[1]], 2) else "NA",
+  compact_size_relation = compact_size_relation
+)
+
+percent_change <- function(value, baseline) {
+  ifelse(is.na(value) | is.na(baseline) | baseline == 0, NA_real_, (value - baseline) / baseline * 100)
+}
+
+purged_baselines <- biological_candidates %>%
+  filter(stage == "purged") %>%
+  select(
+    treatment,
+    baseline_sha256 = sha256,
+    baseline_label = plot_label,
+    baseline_assembly_bp = assembly_bp,
+    baseline_n_contigs = n_contigs,
+    baseline_n50 = n50,
+    baseline_ng50_271 = ng50_271,
+    baseline_ng50_303 = ng50_303,
+    baseline_mapping_rate_percent = mapping_rate_percent,
+    baseline_aligned_query_bases_percent_of_input = aligned_query_bases_percent_of_input,
+    baseline_aligned_query_bases_per_assembly_bp = aligned_query_bases_per_assembly_bp,
+    baseline_mean_mapq_primary = mean_mapq_primary
+  )
+
+polishing_step_order <- tibble(
+  treatment = c(
+    "medaka_only_plus_hifiasm",
+    "racon1_medaka", "racon1_medaka",
+    "racon2_medaka", "racon2_medaka", "racon2_medaka",
+    "racon1_only",
+    "purged_unpolished"
+  ),
+  stage = c(
+    "medaka",
+    "racon_round_1", "medaka",
+    "racon_round_1", "racon_round_2", "medaka",
+    "racon_round_1",
+    "purged"
+  ),
+  lineage_step = c(
+    "purged -> medaka",
+    "purged -> racon_round_1", "purged -> racon_round_1 -> medaka",
+    "purged -> racon_round_1", "purged -> racon_round_1 -> racon_round_2", "purged -> racon_round_1 -> racon_round_2 -> medaka",
+    "purged -> racon_round_1",
+    "purged baseline"
+  ),
+  lineage_order = c(2, 2, 3, 2, 3, 4, 2, 1)
+)
+
+polishing_table <- biological_candidates %>%
+  inner_join(polishing_step_order, by = c("treatment", "stage")) %>%
+  left_join(purged_baselines, by = "treatment") %>%
+  mutate(
+    delta_assembly_bp = assembly_bp - baseline_assembly_bp,
+    pct_assembly_bp = percent_change(assembly_bp, baseline_assembly_bp),
+    delta_contigs = n_contigs - baseline_n_contigs,
+    pct_contigs = percent_change(n_contigs, baseline_n_contigs),
+    delta_n50 = n50 - baseline_n50,
+    pct_n50 = percent_change(n50, baseline_n50),
+    delta_ng50_271 = ng50_271 - baseline_ng50_271,
+    pct_ng50_271 = percent_change(ng50_271, baseline_ng50_271),
+    delta_ng50_303 = ng50_303 - baseline_ng50_303,
+    pct_ng50_303 = percent_change(ng50_303, baseline_ng50_303),
+    delta_mapping_rate_percent = mapping_rate_percent - baseline_mapping_rate_percent,
+    pct_mapping_rate_percent = percent_change(mapping_rate_percent, baseline_mapping_rate_percent),
+    delta_aligned_query_bases_percent = aligned_query_bases_percent_of_input - baseline_aligned_query_bases_percent_of_input,
+    pct_aligned_query_bases_percent = percent_change(aligned_query_bases_percent_of_input, baseline_aligned_query_bases_percent_of_input),
+    delta_aligned_query_bases_per_assembly_bp = aligned_query_bases_per_assembly_bp - baseline_aligned_query_bases_per_assembly_bp,
+    pct_aligned_query_bases_per_assembly_bp = percent_change(aligned_query_bases_per_assembly_bp, baseline_aligned_query_bases_per_assembly_bp),
+    delta_mean_mapq_primary = mean_mapq_primary - baseline_mean_mapq_primary,
+    pct_mean_mapq_primary = percent_change(mean_mapq_primary, baseline_mean_mapq_primary)
+  ) %>%
+  arrange(treatment, lineage_order) %>%
+  select(
+    treatment, lineage_step, assembly = plot_label, baseline = baseline_label,
+    assembly_bp, delta_assembly_bp, pct_assembly_bp,
+    n_contigs, delta_contigs, pct_contigs,
+    n50, delta_n50, pct_n50,
+    ng50_271, delta_ng50_271, pct_ng50_271,
+    ng50_303, delta_ng50_303, pct_ng50_303,
+    mapping_rate_percent, delta_mapping_rate_percent, pct_mapping_rate_percent,
+    aligned_query_bases_percent_of_input, delta_aligned_query_bases_percent, pct_aligned_query_bases_percent,
+    aligned_query_bases_per_assembly_bp, delta_aligned_query_bases_per_assembly_bp, pct_aligned_query_bases_per_assembly_bp,
+    mean_mapq_primary, delta_mean_mapq_primary, pct_mean_mapq_primary
+  )
+
+conventional_purged_reference <- conventional_purged_flye %>%
+  arrange(abs(deviation_271_percent), treatment) %>%
+  slice(1)
+
+flye_hifiasm_table <- bind_rows(
+  conventional_purged_reference %>% mutate(comparison_role = "Conventional Flye + purge_dups comparator"),
+  no_alt_raw %>% mutate(comparison_role = "Flye --no-alt-contigs before purge_dups"),
+  no_alt_purged %>% mutate(comparison_role = "Flye --no-alt-contigs + purge_dups"),
+  hifiasm_candidate %>% mutate(comparison_role = "hifiasm-ONT primary")
+) %>%
+  transmute(
+    comparison_role,
+    assembly = plot_label,
+    treatment,
+    stage,
+    assembly_bp,
+    deviation_from_271Mb_percent = deviation_271_percent,
+    deviation_from_303Mb_percent = deviation_303_percent,
+    contig_count = n_contigs,
+    N50 = n50,
+    NG50_271Mb = ng50_271,
+    NG50_303Mb = ng50_303,
+    largest_contig,
+    mapping_rate_percent,
+    aligned_query_bases_percent_of_input,
+    mean_mapq_primary
+  )
+```
+
+# Test Suite Summary
+
+```{r executive-summary, results='asis'}
+cat(paste0(
+  "This report summarizes ", exec_summary$completed_treatments,
+  " benchmark treatments for `", genome_id, "`, representing ",
+  exec_summary$biological_rows, " candidate rows and ",
+  exec_summary$unique_sha, " SHA256 assembly sequences.\n\n"
+))
+
+cat(paste0(
+  "Conventional Flye raw assemblies span ", exec_summary$conventional_raw_flye_size,
+  " and conventional purged assemblies span ", exec_summary$conventional_purged_flye_size,
+  "; available conventional purge_dups summaries remove ",
+  exec_summary$conventional_purge_removed, " of raw sequence. ",
+  "The controlled `--no-alt-contigs` test instead produces ",
+  exec_summary$no_alt_raw_size, " across ", exec_summary$no_alt_raw_contigs,
+  " contigs before purge_dups and ", exec_summary$no_alt_purged_size,
+  " across ", exec_summary$no_alt_purged_contigs,
+  " contigs after purge_dups, with ", exec_summary$no_alt_purge_removed,
+  " removed in that lineage.\n\n"
+))
+
+cat(paste0(
+  "The hifiasm-ONT primary candidate is ", exec_summary$hifiasm_size,
+  " across ", exec_summary$hifiasm_contigs, " contigs, with N50 ",
+  exec_summary$hifiasm_n50, " and NG50 at the 271 Mb benchmark of ",
+  exec_summary$hifiasm_ng50, ". Its ONT mapping support is ",
+  exec_summary$hifiasm_mapping, " mapping rate and ",
+  exec_summary$hifiasm_aligned, " aligned query bases. ",
+  exec_summary$compact_size_relation, ".\n\n"
+))
+
+cat(paste0(
+  "The no-alt Flye + purge_dups assembly and hifiasm-ONT are therefore the two compact contig-level candidates to carry forward for deeper biological QC. ",
+  "The no-alt Flye assembly is smaller overall, whereas hifiasm-ONT remains substantially more contiguous. ",
+  "This benchmark is candidate triage rather than final biological assembly selection.\n"
+))
+```
+
+# Benchmark Design
+
+The benchmark compares assembly treatments using the treatment labels and run tags supplied in the submission TSV.
+
+```{r benchmark-overview}
+overview <- tibble(
+  item = c(
+    "Genome ID",
+    "Suite identifier",
+    "Treatments tested",
+    "Completed treatments",
+    "Candidate/provenance rows",
+    "Biological candidate rows used for comparisons",
+    "Unique SHA256 biological assemblies",
+    "Missing required input columns"
+  ),
+  value = c(
+    genome_id,
+    basename(summary_dir),
+    paste(sort(unique(submission_raw$treatment)), collapse = ", "),
+    exec_summary$completed_treatments,
+    nrow(candidates),
+    nrow(biological_candidates),
+    exec_summary$unique_sha,
+    nrow(missing_required_columns)
+  )
+)
+kable(overview)
+```
+
+```{r workflow-completion}
+if (nrow(completed_runs)) {
+  kable(completed_runs %>% arrange(treatment, run_tag))
+} else {
+  cat("No process-status rows are available.\n")
+}
+```
+
+```{r candidate-status}
+if (nrow(candidate_status_counts)) {
+  kable(candidate_status_counts)
+} else {
+  cat("No candidate-status rows are available.\n")
+}
+```
+
+# Standards and Biological Comparators
+
+Every assembly metric in this report is interpreted using one of four classes: `formal_external_standard`, `species_specific_benchmark`, `directional_comparison`, or `computational_metric`. Species-specific genome-size estimates are biological comparators, not pass/fail cutoffs.
+
+```{r standards-table}
+kable(
+  standards %>%
+    filter(.missing_file == FALSE, benchmark_status != "future_metric") %>%
+    select(metric, comparator_classification, comparator_value, comparator_units, direction, source_name, doi, notes)
+)
+```
+
+EBP metrics not generated by this benchmark are kept separate from measured benchmark metrics.
+
+```{r future-qc-table}
+kable(future_qc)
+```
+
+# Assembly Size and Contiguity
+
+The main scientific comparison excludes `read_qc_smoke`, incomplete non-assembly rows, and SHA256-identical final aliases. Report logs provenance, run tags, paths, and SHA256 values further down.
+
+```{r primary-table}
+kable(primary_table)
+```
+
+```{r assembly-size-figure}
+if (nrow(representative_candidates %>% filter(!is.na(assembly_bp)))) {
+  p_assembly_size <- representative_candidates %>%
+    filter(!is.na(assembly_bp)) %>%
+    ggplot(aes(x = plot_label, y = assembly_bp / 1e6)) +
+    geom_col() +
+    geom_hline(yintercept = 271, linetype = "dashed") +
+    annotate("rect", xmin = -Inf, xmax = Inf, ymin = 297, ymax = 309, alpha = 0.12) +
+    geom_hline(yintercept = 303, linetype = "dotted") +
+    coord_flip() +
+    labs(
+      x = NULL,
+      y = "Assembly size (Mb)",
+      caption = "Dashed: 271 Mb k-mer estimate. Dotted line and band: 303 +/- 6 Mb flow-cytometry estimate."
+    )
+  save_primary_plot(p_assembly_size, "assembly_size")
+} else {
+  cat("Assembly-size data are unavailable.\n")
+}
+```
+
+```{r contiguity-figures}
+plot_metric_bar <- function(data, metric, y_label, filename, ebp_line = NULL) {
+  plot_data <- data %>% filter(!is.na(.data[[metric]]))
+  if (!nrow(plot_data)) {
+    cat(paste(y_label, "data are unavailable.\n"))
+    return(invisible(NULL))
+  }
+  p <- ggplot(plot_data, aes(x = plot_label, y = .data[[metric]])) +
+    geom_col() +
+    coord_flip() +
+    scale_y_continuous(labels = label_comma()) +
+    labs(x = NULL, y = y_label)
+  if (!is.null(ebp_line)) p <- p + geom_hline(yintercept = ebp_line, linetype = "dashed")
+  save_primary_plot(p, filename)
+}
+
+plot_metric_bar(representative_candidates, "n50", "N50 (bp)", "n50")
+plot_metric_bar(representative_candidates, "ng50_271", "NG50 at 271 Mb (bp)", "ng50_271Mb", ebp_line = 1e6)
+plot_metric_bar(representative_candidates, "ng50_303", "NG50 at 303 Mb (bp)", "ng50_303Mb", ebp_line = 1e6)
+plot_metric_bar(representative_candidates, "n_contigs", "Contig count", "contig_count")
+plot_metric_bar(representative_candidates, "largest_contig", "Largest contig (bp)", "largest_contig")
+```
+
+# Sequence-Length and Nx Structure
+
+These distribution plots use one representative per SHA256 assembly.
+
+```{r sequence-length-distribution}
+if (nrow(length_representatives %>% filter(!is.na(length_bp), length_bp > 0))) {
+  p_len_dist <- length_representatives %>%
+    filter(!is.na(length_bp), length_bp > 0) %>%
+    ggplot(aes(x = length_bp, color = plot_label)) +
+    stat_ecdf(linewidth = 0.7) +
+    scale_x_log10(labels = label_comma()) +
+    labs(x = "Sequence length (bp, log10 scale)", y = "ECDF", color = "Assembly")
+  if (n_distinct(length_representatives$plot_label) > 8) {
+    p_len_dist <- p_len_dist + facet_wrap(vars(plot_label)) + guides(color = "none")
+  }
+  save_primary_plot(p_len_dist, "sequence_length_ecdf", width = 10, height = 6)
+} else {
+  cat("Per-sequence length data are unavailable.\n")
+}
+```
+
+```{r nx-figure}
+if (nrow(length_representatives %>% filter(!is.na(length_bp), !is.na(cumulative_fraction)))) {
+  p_nx <- length_representatives %>%
+    filter(!is.na(length_bp), !is.na(cumulative_fraction)) %>%
+    ggplot(aes(x = cumulative_fraction, y = length_bp, color = plot_label)) +
+    geom_line(linewidth = 0.7) +
+    geom_vline(xintercept = 0.5, linetype = "dashed") +
+    scale_y_log10(labels = label_comma()) +
+    scale_x_continuous(labels = percent_format()) +
+    labs(x = "Cumulative fraction of observed assembly length", y = "Sequence length at cumulative rank (bp, log10)", color = "Assembly")
+  if (n_distinct(length_representatives$plot_label) > 8) {
+    p_nx <- p_nx + facet_wrap(vars(plot_label)) + guides(color = "none")
+  }
+  save_primary_plot(p_nx, "cumulative_nx", width = 10, height = 6)
+} else {
+  cat("Cumulative sequence-length data are unavailable.\n")
+}
+```
+
+# Read-Mapping Support
+
+Only candidate-specific mapping measurements are plotted.
+
+```{r mapping-figures}
+plot_metric_bar(representative_candidates, "mapping_rate_percent", "Mapping rate (%)", "mapping_rate")
+plot_metric_bar(representative_candidates, "aligned_query_bases_percent_of_input", "Aligned query bases (% of input)", "aligned_query_bases_percent")
+plot_metric_bar(representative_candidates, "aligned_query_bases_per_assembly_bp", "Aligned query bases / assembly bp", "aligned_query_bases_per_assembly_bp")
+plot_metric_bar(representative_candidates, "mean_mapq_primary", "Mean primary MAPQ", "mean_primary_mapq")
+```
+
+# purge_dups Effects
+
+The amount removed by `purge_dups` is diagnostic and not a quality score. The downstream EBP quality objective relevant to this topic is false duplications below 5 percent, which is not directly measured by percent removed.
+
+```{r purge-table}
+if (nrow(purge_summary)) {
+  kable(
+    purge_summary %>%
+      filter(treatment != "read_qc_smoke") %>%
+      select(treatment, run_tag, raw_flye_bp, purged_bp, hap_bp, bp_removed, percent_removed, purged_sha256, hap_sha256, status)
+  )
+} else {
+  cat("No purge_dups summary rows are available.\n")
+}
+```
+
+```{r purge-comparison-prose, results='asis'}
+if (nrow(no_alt_purge_summary)) {
+  cat(paste0(
+    "In the controlled no-alt lineage, purge_dups reduces the assembly from ",
+    exec_summary$no_alt_raw_size, " to ", exec_summary$no_alt_purged_size,
+    " (", exec_summary$no_alt_purge_removed, " removed). "
+  ))
+  if (nrow(conventional_purge_summary)) {
+    cat(paste0(
+      "For comparison, the conventional Flye lineages remove ",
+      exec_summary$conventional_purge_removed,
+      " and still finish at ", exec_summary$conventional_purged_flye_size,
+      ". This makes alternate-contig suppression, followed by purge_dups, a major structural effect rather than a polishing effect.\n"
+    ))
+  } else {
+    cat("\n")
+  }
+}
+```
+
+```{r purge-figure}
+if (nrow(purge_summary %>% filter(treatment != "read_qc_smoke", !is.na(bp_removed)))) {
+  p_purge <- purge_summary %>%
+    filter(treatment != "read_qc_smoke", !is.na(bp_removed)) %>%
+    distinct(purged_sha256, .keep_all = TRUE) %>%
+    ggplot(aes(x = lineage_label(treatment), y = bp_removed / 1e6)) +
+    geom_col() +
+    coord_flip() +
+    labs(x = NULL, y = "Sequence removed by purge_dups (Mb)")
+  save_primary_plot(p_purge, "purge_dups_removed")
+} else {
+  cat("purge_dups removal data are unavailable.\n")
+}
+```
+
+# Polishing Effects
+
+Polishing comparisons are within lineage. Independently generated Flye and purge outputs are not interchangeable baselines.
+
+```{r polishing-effects}
+if (nrow(polishing_table)) {
+  kable(polishing_table)
+} else {
+  cat("No polishing-effect rows are available.\n")
+}
+```
+
+# Flye no-alt versus hifiasm-ONT
+
+The controlled `--no-alt-contigs` treatment changes the Flye result enough that the primary assembly comparison is no longer hifiasm-ONT versus a ~403-409 Mb conventional purged Flye assembly. The principal compact candidates are now Flye `--no-alt-contigs` after purge_dups and hifiasm-ONT. A representative conventional purged Flye assembly and the pre-purge no-alt assembly are retained in the table to show how the result changes across those decisions.
+
+```{r flye-hifiasm}
+if (nrow(flye_hifiasm_table)) {
+  kable(flye_hifiasm_table)
+} else {
+  cat("No Flye-versus-hifiasm comparison rows are available.\n")
+}
+```
+
+```{r flye-hifiasm-prose, results='asis'}
+if (nrow(no_alt_purged) && nrow(hifiasm_candidate)) {
+  cat(paste0(
+    "Flye `--no-alt-contigs` + purge_dups yields ", fmt_mb(no_alt_purged$assembly_bp[[1]]),
+    " across ", fmt_int(no_alt_purged$n_contigs[[1]]), " contigs with N50 ",
+    fmt_mb(no_alt_purged$n50[[1]]), ". hifiasm-ONT yields ",
+    fmt_mb(hifiasm_candidate$assembly_bp[[1]]), " across ",
+    fmt_int(hifiasm_candidate$n_contigs[[1]]), " contigs with N50 ",
+    fmt_mb(hifiasm_candidate$n50[[1]]), ". ",
+    exec_summary$compact_size_relation,
+    ", while hifiasm-ONT remains much less fragmented and much more contiguous. ",
+    "Both compact assembly sizes fall between the 271 Mb k-mer point estimate and the 303 Mb flow-cytometry point estimate, although this structural comparison does not by itself establish biological completeness. ",
+    "These structural observations do not establish which compact assembly retains the correct biological content; BUSCO, k-mer completeness/QV, duplication, coverage, contamination, transcript support, and chromosome-scale topology/scaffolding evidence are needed before final selection.\n"
+  ))
+} else if (nrow(hifiasm_candidate)) {
+  cat("The hifiasm-ONT candidate is available, but the Flye no-alt + purge_dups comparison candidate is missing from the loaded summaries.\n")
+} else {
+  cat("No hifiasm-ONT candidate is available in the loaded summaries.\n")
+}
+```
+
+# Computational Cost
+
+Runtime and peak RSS for major assembly, polishing, QC, and mapping processes.
+
+```{r cost-figures}
+runtime_data <- process_summary %>% filter(!is.na(duration_seconds), status != "CACHED", !is.na(major_process))
+if (nrow(runtime_data)) {
+  p_runtime <- ggplot(runtime_data, aes(x = major_process, y = duration_seconds / 3600, fill = status)) +
+    geom_col() +
+    coord_flip() +
+    facet_wrap(vars(treatment), scales = "free_y") +
+    labs(x = NULL, y = "Runtime (hours)")
+  save_primary_plot(p_runtime, "process_runtime", width = 11, height = 7)
+} else {
+  cat("Numeric process runtime data are unavailable.\n")
+}
+
+rss_data <- process_summary %>% filter(!is.na(peak_rss_gb), status != "CACHED", !is.na(major_process))
+if (nrow(rss_data)) {
+  p_rss <- ggplot(rss_data, aes(x = major_process, y = peak_rss_gb, fill = status)) +
+    geom_col() +
+    coord_flip() +
+    facet_wrap(vars(treatment), scales = "free_y") +
+    labs(x = NULL, y = "Peak RSS (GB)")
+  save_primary_plot(p_rss, "process_peak_rss", width = 11, height = 7)
+} else {
+  cat("Numeric peak RSS data are unavailable.\n")
+}
+```
+
+# Cross-Metric Comparison
+
+Metric direction is explicit before normalization.
+
+```{r structural-heatmap}
+structural_metric_direction <- tibble(
+  metric = c("abs_deviation_271Mb", "abs_deviation_303Mb", "n_contigs", "n50", "ng50_271", "ng50_303", "largest_contig"),
+  direction = c(
+    "lower_generally_preferable", "lower_generally_preferable", "lower_generally_preferable",
+    "higher_generally_preferable", "higher_generally_preferable", "higher_generally_preferable",
+    "higher_generally_preferable"
+  )
+)
+kable(structural_metric_direction)
+
+structural_heatmap <- representative_candidates %>%
+  mutate(
+    abs_deviation_271Mb = abs(assembly_bp - 271e6),
+    abs_deviation_303Mb = abs(assembly_bp - 303e6)
+  ) %>%
+  select(plot_label, all_of(structural_metric_direction$metric)) %>%
+  pivot_longer(-plot_label, names_to = "metric", values_to = "raw_value") %>%
+  left_join(structural_metric_direction, by = "metric") %>%
+  group_by(metric) %>%
+  mutate(
+    scaled_value = ifelse(
+      all(is.na(raw_value)) || diff(range(raw_value, na.rm = TRUE)) == 0,
+      NA_real_,
+      (raw_value - min(raw_value, na.rm = TRUE)) / diff(range(raw_value, na.rm = TRUE))
+    ),
+    display_value = case_when(
+      direction == "lower_generally_preferable" ~ 1 - scaled_value,
+      direction == "higher_generally_preferable" ~ scaled_value,
+      TRUE ~ NA_real_
+    )
+  ) %>%
+  ungroup()
+
+if (nrow(structural_heatmap %>% filter(!is.na(display_value)))) {
+  p_structural_heatmap <- ggplot(structural_heatmap, aes(x = metric, y = plot_label, fill = display_value)) +
+    geom_tile() +
+    scale_fill_continuous(labels = percent_format(), na.value = "grey90") +
+    labs(x = NULL, y = NULL, fill = "Normalized directional value") +
+    theme(axis.text.x = element_text(angle = 45, hjust = 1))
+  save_primary_plot(p_structural_heatmap, "structural_metric_heatmap", width = 10, height = 6)
+} else {
+  cat("No structural heatmap values are available.\n")
+}
+```
+
+```{r read-support-heatmap}
+read_support_metric_direction <- tibble(
+  metric = c("mapping_rate_percent", "aligned_query_bases_percent_of_input", "mean_mapq_primary"),
+  direction = c("higher_generally_preferable", "higher_generally_preferable", "higher_generally_preferable")
+)
+kable(read_support_metric_direction)
+
+read_support_heatmap <- representative_candidates %>%
+  select(plot_label, all_of(read_support_metric_direction$metric)) %>%
+  pivot_longer(-plot_label, names_to = "metric", values_to = "raw_value") %>%
+  left_join(read_support_metric_direction, by = "metric") %>%
+  group_by(metric) %>%
+  mutate(
+    scaled_value = ifelse(
+      all(is.na(raw_value)) || diff(range(raw_value, na.rm = TRUE)) == 0,
+      NA_real_,
+      (raw_value - min(raw_value, na.rm = TRUE)) / diff(range(raw_value, na.rm = TRUE))
+    ),
+    display_value = scaled_value
+  ) %>%
+  ungroup()
+
+if (nrow(read_support_heatmap %>% filter(!is.na(display_value)))) {
+  p_read_support_heatmap <- ggplot(read_support_heatmap, aes(x = metric, y = plot_label, fill = display_value)) +
+    geom_tile() +
+    scale_fill_continuous(labels = percent_format(), na.value = "grey90") +
+    labs(x = NULL, y = NULL, fill = "Normalized directional value") +
+    theme(axis.text.x = element_text(angle = 45, hjust = 1))
+  save_primary_plot(p_read_support_heatmap, "read_support_metric_heatmap", width = 10, height = 6)
+} else {
+  cat("No read-support heatmap values are available.\n")
+}
+```
+
+# Benchmark Findings
+
+```{r key-findings, results='asis'}
+closest_271 <- representative_candidates %>%
+  filter(!is.na(assembly_bp)) %>%
+  mutate(distance = abs(assembly_bp - 271e6)) %>%
+  slice_min(distance, n = 1, with_ties = TRUE)
+closest_303 <- representative_candidates %>%
+  filter(!is.na(assembly_bp)) %>%
+  mutate(distance = abs(assembly_bp - 303e6)) %>%
+  slice_min(distance, n = 1, with_ties = TRUE)
+
+findings <- character()
+
+if (nrow(conventional_raw_flye)) {
+  findings <- c(
+    findings,
+    paste("Conventional raw Flye assemblies span", exec_summary$conventional_raw_flye_size,
+          "and are substantially larger than both Z. cesonia genome-size estimates.")
+  )
+}
+if (nrow(no_alt_raw)) {
+  findings <- c(
+    findings,
+    paste("Adding --no-alt-contigs reduces the raw Flye result to",
+          exec_summary$no_alt_raw_size, "across", exec_summary$no_alt_raw_contigs,
+          "contigs before purge_dups.")
+  )
+}
+if (nrow(conventional_purged_flye)) {
+  findings <- c(
+    findings,
+    paste("Conventional purged Flye assemblies span",
+          exec_summary$conventional_purged_flye_size,
+          "and remain well above both biological genome-size estimates.")
+  )
+}
+if (nrow(no_alt_purged)) {
+  findings <- c(
+    findings,
+    paste("Flye --no-alt-contigs + purge_dups yields",
+          exec_summary$no_alt_purged_size, "across", exec_summary$no_alt_purged_contigs,
+          "contigs, bringing Flye into the biologically plausible genome-size range.")
+  )
+}
+if (nrow(no_alt_purge_summary)) {
+  findings <- c(
+    findings,
+    paste("purge_dups removes", exec_summary$no_alt_purge_removed,
+          "of the no-alt raw Flye assembly; this percent removed is diagnostic rather than a formal false-duplication score.")
+  )
+}
+if (nrow(no_alt_purged) && nrow(hifiasm_candidate)) {
+  findings <- c(
+    findings,
+    paste(exec_summary$compact_size_relation,
+          "; hifiasm-ONT nevertheless retains the lower contig count and much higher N50.")
+  )
+}
+
+findings <- c(
+  findings,
+  paste("The candidate closest to the 271 Mb estimate is", leader_label(closest_271, "assembly_bp", "min"), "."),
+  paste("The candidate closest to the 303 Mb estimate is", leader_label(closest_303, "assembly_bp", "min"), "."),
+  paste("Highest N50:", leader_label(representative_candidates, "n50", "max"), "."),
+  paste("Highest NG50 at 271 Mb:", leader_label(representative_candidates, "ng50_271", "max"), "."),
+  paste("Lowest contig count:", leader_label(representative_candidates, "n_contigs", "min"), "."),
+  paste("Highest candidate-specific mapping rate:", leader_label(mapped_candidates, "mapping_rate_percent", "max"), "."),
+  paste("SHA256-identical workflow aliases are present in", n_distinct(duplicate_alias_table$sha256, na.rm = TRUE), "duplicate groups."),
+  "Racon and Medaka polishing have modest structural effects relative to the much larger changes produced by alternate-contig suppression and assembler choice.",
+  "The primary deep-QC comparison is now Flye --no-alt-contigs + purge_dups versus hifiasm-ONT; neither is selected as final from structural metrics alone."
+)
+cat(paste0("- ", findings, collapse = "\n"))
+```
+
+# Evidence needed for final assembly selection
+
+The current benchmark measures assembly structure, sequence-length distributions, candidate-specific read-mapping support where available, purge_dups outputs, SHA256 identity, and process status/resource traces. It does not by itself select a final biological assembly.
+
+Additional evidence before final assembly selection includes:
+
+- BUSCO completeness and duplication.
+- k-mer completeness.
+- Merqury/QV if appropriate data become available.
+- False-duplication assessment.
+- Contamination screening.
+- GC/coverage anomalies.
+- Organellar sequence handling.
+- Remaining haplotig/duplication evidence.
+- Transcript mapping.
+- Chromosome topology/scaffolding assessment; the planned chromosome-topology tool still needs to be added to the pipeline before chromosome-scale evaluation.
+
+These tests must distinguish correct haplotype collapse from over-collapse or sequence loss in both compact candidates, especially Flye `--no-alt-contigs` + purge_dups and hifiasm-ONT.
+
+# Reproducibility details
+
+```{r input-inventory}
+kable(input_inventory)
+```
+
+```{r column-inventory}
+kable(column_inventory)
+```
+
+```{r missing-columns}
+if (nrow(missing_required_columns)) {
+  kable(missing_required_columns)
+} else {
+  cat("No required report columns are missing from the loaded inputs.\n")
+}
+```
+
+```{r sequence-length-coverage}
+if (nrow(sequence_length_coverage)) {
+  kable(sequence_length_coverage)
+} else {
+  cat("No per-sequence length rows are available. Sequence-length distribution, cumulative/Nx, and NG50 values cannot be generated for candidates missing from assembly_sequence_lengths.tsv.\n")
+}
+```
+
+```{r duplicate-aliases}
+if (nrow(duplicate_alias_table)) {
+  kable(duplicate_alias_table)
+} else {
+  cat("No SHA256-identical candidate groups are reported.\n")
+}
+```
+
+```{r provenance-table}
+if (nrow(provenance_table)) {
+  kable(provenance_table)
+} else {
+  cat("No candidate provenance rows are available.\n")
+}
+```
+
+```{r missing-metrics}
+if (nrow(missing_metric_table)) {
+  kable(missing_metric_table)
+} else {
+  cat("No missing candidate metrics are detected among requested fields.\n")
+}
+
+if (nrow(available_fasta_not_found)) {
+  cat("\n\nAVAILABLE_FASTA_NOT_FOUND rows remain:\n\n")
+  kable(available_fasta_not_found %>% select(treatment, run_tag, stage, candidate_label, status))
+} else {
+  cat("\n\nNo AVAILABLE_FASTA_NOT_FOUND rows are present.\n")
+}
+
+if (all(is.na(candidates$busco_complete_percent))) {
+  cat("\n\nBUSCO metrics are not present in the current summaries and are treated as future biological QC, not a reporting failure.\n")
+}
+```
+
+```{r process-status-detail}
+if (nrow(process_summary)) {
+  process_table <- process_summary %>%
+    select(treatment, run_tag, job_id, process, major_process, status, duration, realtime, peak_rss, duration_seconds, realtime_seconds, peak_rss_gb) %>%
+    arrange(treatment, run_tag, process)
+  kable(process_table)
+} else {
+  cat("No process-status detail is available.\n")
+}
+```

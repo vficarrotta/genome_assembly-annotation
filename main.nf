@@ -52,6 +52,7 @@ params.run_functional_phase3_summary = params.run_functional_phase3_summary == n
 
 params.busco_lineage      = params.busco_lineage      ?: "insecta_odb10"
 params.flye_genome_size   = params.flye_genome_size   ?: null
+params.flye_no_alt_contigs = params.flye_no_alt_contigs == null ? false : params.flye_no_alt_contigs
 params.polish_strategy    = params.polish_strategy    ?: "racon_medaka"
 params.medaka_model       = params.medaka_model       ?: "auto"
 params.racon_rounds       = params.racon_rounds       == null ? 1 : params.racon_rounds
@@ -728,6 +729,8 @@ process ASSEMBLE_FLYE {
   script:
   def gsize = meta.genome_size ? meta.genome_size : (params.flye_genome_size ?: "")
   def gopt  = gsize ? "--genome-size ${gsize}" : ""
+  def noAltOpt = parseBoolString(params.flye_no_alt_contigs) ? "--no-alt-contigs" : ""
+  def flyeOptionLines = [gopt, noAltOpt].findAll { it }.collect { "    ${it} \\" }.join('\n')
   """
   set -euo pipefail
 
@@ -766,7 +769,7 @@ process ASSEMBLE_FLYE {
     cat <<'EOF'
 "\$FLYE_BIN" \\
   --nano-hq ${ont_reads.join(' ')} \\
-  ${gopt} \\
+${flyeOptionLines}
   --threads ${task.cpus} \\
   --out-dir flye
 EOF
@@ -775,7 +778,7 @@ EOF
 
 "\$FLYE_BIN" \\
     --nano-hq ${ont_reads.join(' ')} \\
-    ${gopt} \\
+${flyeOptionLines}
     --threads ${task.cpus} \\
     --out-dir flye
 

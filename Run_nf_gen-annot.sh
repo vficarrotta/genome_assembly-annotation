@@ -8,7 +8,7 @@
 #SBATCH -N1
 #SBATCH --mail-type=ALL
 #SBATCH --mem=32G
-
+#SBATCH --no-requeue
 
 set -euo pipefail
 
@@ -54,10 +54,17 @@ if [[ -e "$RUN_ROOT" && "$RESUME" != "true" ]]; then
   echo "ERROR: run directory already exists: $RUN_ROOT; set RESUME=true to reuse RUN_TAG=$RUN_TAG" >&2
   exit 2
 fi
-if [[ "$RESUME" == "true" && ! -d "$RUN_ROOT" ]]; then
-  echo "ERROR: RESUME=true requested but run directory does not exist: $RUN_ROOT" >&2
-  exit 2
+if [[ "$RESUME" == "true" ]]; then
+    if [[ -n "$RESUME_SESSION_ID" ]]; then
+        NF_CMD+=( -resume "$RESUME_SESSION_ID" )
+    else
+        NF_CMD+=( -resume )
+    fi
 fi
+# if [[ "$RESUME" == "true" && ! -d "$RUN_ROOT" ]]; then
+#   echo "ERROR: RESUME=true requested but run directory does not exist: $RUN_ROOT" >&2
+#   exit 2
+# fi
 
 export NXF_WORK="${RUN_ROOT}/work"
 export NXF_TEMP="${NXF_TEMP:-${RUN_ROOT}/tmp}"
@@ -66,7 +73,7 @@ NXF_WORK="$(readlink -m "$NXF_WORK")"
 NXF_TEMP="$(readlink -m "$NXF_TEMP")"
 RUN_ROOT="$(readlink -m "$RUN_ROOT")"
 RUN_LOG_DIR="$(readlink -m "$RUN_LOG_DIR")"
-export NXF_CACHE_DIR="${RUN_ROOT}/.nextflow"
+export NXF_CACHE_DIR="${NXF_CACHE_DIR:-${RUN_ROOT}/.nextflow}"
 NXF_CACHE_DIR="$(readlink -m "$NXF_CACHE_DIR")"
 CONTROLLER_LOCK_DIR="${RUN_ROOT}/controller.lock"
 CONTROLLER_LOCK_DIR="$(readlink -m "$CONTROLLER_LOCK_DIR")"
@@ -135,6 +142,7 @@ RUN_PASA="${RUN_PASA:-}"
 RUN_HIFIASM_ONT="${RUN_HIFIASM_ONT:-}"
 HIFIASM_BIN="${HIFIASM_BIN:-}"
 HIFIASM_EXTRA_ARGS="${HIFIASM_EXTRA_ARGS:-}"
+FLYE_NO_ALT_CONTIGS="${FLYE_NO_ALT_CONTIGS:-false}"
 
 # Optional manifest/path overrides. Leave empty to use nextflow.config defaults.
 GENOMESHEET="${GENOMESHEET:-}"
@@ -509,6 +517,7 @@ NF_CMD+=( --run_tag "$RUN_TAG" )
 [[ -n "$RUN_HIFIASM_ONT"  ]] && NF_CMD+=( --run_hifiasm_ont "$RUN_HIFIASM_ONT" )
 [[ -n "$HIFIASM_BIN"      ]] && NF_CMD+=( --hifiasm_bin "$HIFIASM_BIN" )
 [[ -n "$HIFIASM_EXTRA_ARGS" ]] && NF_CMD+=( --hifiasm_extra_args "$HIFIASM_EXTRA_ARGS" )
+NF_CMD+=( --flye_no_alt_contigs "$FLYE_NO_ALT_CONTIGS" )
 [[ -n "$WITH_DAG"             ]] && NF_CMD+=( $WITH_DAG )
 
 if [[ "$ENTRY" != "FULL" ]]; then
@@ -601,6 +610,7 @@ echo "RUN_PASA=${RUN_PASA:-<config default>}"
 echo "RUN_HIFIASM_ONT=${RUN_HIFIASM_ONT:-<config default>}"
 echo "HIFIASM_BIN=${HIFIASM_BIN:-<config default>}"
 echo "HIFIASM_EXTRA_ARGS=${HIFIASM_EXTRA_ARGS:-<config default>}"
+echo "FLYE_NO_ALT_CONTIGS=$FLYE_NO_ALT_CONTIGS"
 "$NF_BIN" -version || true
 
 echo "Config-resolved manifests/paths should come from nextflow.config unless overridden."
@@ -620,6 +630,7 @@ export ENTRY_GENOME_ID ENTRY_RUN_TAG ENTRY_ASSEMBLY_STAGE ENTRY_REPEAT_STAGE ENT
 export ENTRY_ASSEMBLY_MANIFEST ENTRY_REPEAT_MANIFEST ENTRY_STRUCTURAL_MANIFEST ENTRY_GENOME_FASTA
 export ENTRY_GFF3 ENTRY_GTF ENTRY_PROTEIN_FASTA ENTRY_CDS_FASTA
 export POLISH_STRATEGY RACON_ROUNDS MEDAKA_MODEL MEDAKA_IMG
+export FLYE_NO_ALT_CONTIGS
 export SLURM_JOB_ID="${SLURM_JOB_ID:-local}"
 {
   printf 'field\tvalue\n'
@@ -638,6 +649,7 @@ export SLURM_JOB_ID="${SLURM_JOB_ID:-local}"
   printf 'nxf_cache_dir\t%s\n' "$NXF_CACHE_DIR"
   printf 'nxf_work\t%s\n' "$NXF_WORK"
   printf 'controller_lock_dir\t%s\n' "$CONTROLLER_LOCK_DIR"
+  printf 'flye_no_alt_contigs\t%s\n' "$FLYE_NO_ALT_CONTIGS"
   printf 'launch_command\t'
   printf '%q ' "${NF_CMD[@]}"
   printf '\n'
@@ -658,6 +670,7 @@ keys = [
     'ENTRY_REPEAT_MANIFEST', 'ENTRY_STRUCTURAL_MANIFEST', 'ENTRY_GENOME_FASTA',
     'ENTRY_GFF3', 'ENTRY_GTF', 'ENTRY_PROTEIN_FASTA', 'ENTRY_CDS_FASTA',
     'POLISH_STRATEGY', 'RACON_ROUNDS', 'MEDAKA_MODEL', 'MEDAKA_IMG',
+    'FLYE_NO_ALT_CONTIGS',
 ]
 data = {key: os.environ.get(key, '') for key in keys}
 data['effective_outdir'] = os.environ.get('OUTDIR') or os.path.join(os.environ['PROJECT_DIR'], 'results', os.environ['RUN_TAG'])
@@ -667,7 +680,7 @@ with open(sys.argv[1], 'w', encoding='utf-8') as handle:
     handle.write('\\n')
 PY
 
-exec "${NF_CMD[@]}"
+"${NF_CMD[@]}"
 
 
 ### USAGE ###

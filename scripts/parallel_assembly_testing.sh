@@ -38,7 +38,7 @@ else
 fi
 
 # Confirm configured executables/images before submission
-grep -nE 'hifiasm_bin|hifiasm_extra_args|medaka_img|medaka_model|flye_bin' \
+grep -nE 'hifiasm_bin|hifiasm_extra_args|medaka_img|medaka_model|flye_bin|flye_no_alt_contigs' \
     nextflow.config || true
 
 # Verify that the configured hifiasm parameter points to an executable.
@@ -145,6 +145,20 @@ JOB_NO_POLISH="${JOB_NO_POLISH%%;*}"
 echo "Unpolished job: $JOB_NO_POLISH"
 echo "Run tag:        $TAG_NO_POLISH"
 
+# Flye --no-alt-contigs + purge_dups with no polishing.
+TAG_FLYE_NO_ALT="${GENOME_ID}_flye_no_alt_${STAMP}"
+
+JOB_FLYE_NO_ALT="$(
+    sbatch --parsable \
+        --dependency=afterok:"$SMOKE_JOB" \
+        --export=ALL,RUN_TAG="$TAG_FLYE_NO_ALT",CONCURRENT_RUN=true,ENTRY=ASSEMBLY,ENTRY_GENOME_ID="$GENOME_ID",FLYE_NO_ALT_CONTIGS=true,RUN_HIFIASM_ONT=false,POLISH_STRATEGY=none \
+        Run_nf_gen-annot.sh
+)"
+JOB_FLYE_NO_ALT="${JOB_FLYE_NO_ALT%%;*}"
+
+echo "Flye no-alt-contigs job: $JOB_FLYE_NO_ALT"
+echo "Run tag:                 $TAG_FLYE_NO_ALT"
+
 # Save submission mapping.
 SUBMISSION_FILE="assembly_test_jobs_${STAMP}.tsv"
 
@@ -162,6 +176,8 @@ SUBMISSION_FILE="assembly_test_jobs_${STAMP}.tsv"
         "$TAG_RACON_ONLY" "$JOB_RACON_ONLY"
     printf "purged_unpolished\t%s\t%s\n" \
         "$TAG_NO_POLISH" "$JOB_NO_POLISH"
+    printf "flye_no_alt_contigs\t%s\t%s\n" \
+        "$TAG_FLYE_NO_ALT" "$JOB_FLYE_NO_ALT"
 } | tee "$SUBMISSION_FILE"
 
 cat <<SUMMARY
@@ -175,6 +191,6 @@ Monitor:
   squeue -u "$USER" -o "%.18i %.12P %.38j %.10T %.12M %.5D %R"
 
 Accounting:
-  sacct -j "$SMOKE_JOB,$JOB_MEDAKA_HIFIASM,$JOB_RACON1_MEDAKA,$JOB_RACON2_MEDAKA,$JOB_RACON_ONLY,$JOB_NO_POLISH" --format=JobID,JobName%40,State,Elapsed,MaxRSS,ExitCode
+  sacct -j "$SMOKE_JOB,$JOB_MEDAKA_HIFIASM,$JOB_RACON1_MEDAKA,$JOB_RACON2_MEDAKA,$JOB_RACON_ONLY,$JOB_NO_POLISH,$JOB_FLYE_NO_ALT" --format=JobID,JobName%40,State,Elapsed,MaxRSS,ExitCode
 
 SUMMARY

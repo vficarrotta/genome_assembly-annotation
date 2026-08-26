@@ -1,0 +1,19 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="860" height="285" viewBox="0 0 860 285">
+<style>text{font-family:Arial,sans-serif;font-size:13px}.title{font-size:18px;font-weight:bold}.bar{fill:#4c78a8}.label{fill:#222}.value{fill:#222}</style>
+<text class="title" x="20" y="28">Final assembly N50</text>
+<text class="label" x="20" y="73">medaka_only_plus_hifiasm</text>
+<rect class="bar" x="230" y="55" width="535" height="26"/>
+<text class="value" x="773" y="73">201624</text>
+<text class="label" x="20" y="111">purged_unpolished</text>
+<rect class="bar" x="230" y="93" width="531" height="26"/>
+<text class="value" x="769" y="111">200153</text>
+<text class="label" x="20" y="149">racon1_medaka</text>
+<rect class="bar" x="230" y="131" width="540" height="26"/>
+<text class="value" x="778" y="149">203394</text>
+<text class="label" x="20" y="187">racon1_only</text>
+<rect class="bar" x="230" y="169" width="539" height="26"/>
+<text class="value" x="777" y="187">203375</text>
+<text class="label" x="20" y="225">racon2_medaka</text>
+<rect class="bar" x="230" y="207" width="538" height="26"/>
+<text class="value" x="776" y="225">202881</text>
+</svg>
